@@ -1,0 +1,193 @@
+"""High-level processing pipeline shared by CLI, future MCP server, and capture bots."""
+
+from __future__ import annotations
+
+import random
+import time
+from pathlib import Path
+from typing import Any
+
+from feedbrain.config import FeedBrainConfig
+from feedbrain.core.analyzer import Analyzer, get_analyzer
+from feedbrain.core.fetcher import (
+    MediaFetchError,
+    MediaUnavailableError,
+    cleanup_cache,
+    fetch_media,
+)
+from feedbrain.core.ingest import QueueStore
+from feedbrain.core.search import SearchIndex
+from feedbrain.core.vault import (
+    copy_vault_assets,
+    iter_vault_notes,
+    rebuild_topic_moc,
+    write_note,
+)
+from feedbrain.models import FeedNote, QueueItem
+
+
+def process_queue_item(
+    item: QueueItem,
+    config: FeedBrainConfig,
+    *,
+    analyzer: Analyzer | None = None,
+    cookies_browser: str = "",
+    keep_cache: bool = False,
+) -> FeedNote:
+    """Run fetch -> analyze -> Obsidian vault write -> FTS5 index for one QueueItem."""
+    queue = QueueStore(config.queue_path)
+    index = SearchIndex(config.index_db_path)
+    active_analyzer = analyzer or get_analyzer(config)
+
+    try:
+        bundle = fetch_media(item, config, cookies_browser=cookies_browser)
+        note = active_analyzer.analyze(bundle)
+        note.assets = copy_vault_assets(bundle, config)
+        note_file = write_note(note, config)
+        index.upsert_note(note)
+        rel_note = note_file.resolve().relative_to(config.vault_path.resolve()).as_posix()
+        queue.update_status(
+            item.id,
+            "done",
+            note_path=rel_note,
+            error="",
+            increment_attempts=True,
+        )
+        return note
+    except MediaUnavailableError as exc:
+        queue.update_status(
+            item.id,
+            "unavailable",
+            error=str(exc),
+            increment_attempts=True,
+        )
+        raise
+    except (MediaFetchError, Exception) as exc:
+        queue.update_status(
+            item.id,
+            "failed",
+            error=str(exc),
+            increment_attempts=True,
+        )
+        raise
+    finally:
+        if not keep_cache:
+            cleanup_cache(item.id, config)
+
+
+def add_and_process(
+    raw_source: str,
+    config: FeedBrainConfig,
+    *,
+    collections: list[str] | None = None,
+    tags: list[str] | None = None,
+    user_note: str = "",
+    cookies_browser: str = "",
+    analyzer: Analyzer | None = None,
+    force: bool = False,
+    queue_only: bool = False,
+) -> dict[str, Any]:
+    """Enqueue a single URL or local path and optionally process it immediately."""
+    config.ensure_dirs()
+    queue = QueueStore(config.queue_path)
+    item, is_new = queue.enqueue(
+        raw_source,
+        collections=collections,
+        tags=tags,
+        user_note=user_note,
+        force_requeue=force,
+    )
+
+    if queue_only:
+        return {"status": "queued", "is_new": is_new, "item": item.to_dict()}
+
+    if not force and item.status == "done" and item.note_path:
+        return {
+            "status": "already_processed",
+            "is_new": False,
+            "item": item.to_dict(),
+            "note_path": item.note_path,
+        }
+
+    note = process_queue_item(
+        item,
+        config,
+        analyzer=analyzer,
+        cookies_browser=cookies_browser,
+    )
+    return {
+        "status": "processed",
+        "is_new": is_new,
+        "item": queue.get(item.id).to_dict() if queue.get(item.id) else item.to_dict(),
+        "note": note.to_dict(),
+    }
+
+
+def sync_queue(
+    config: FeedBrainConfig,
+    *,
+    limit: int | None = None,
+    delay_seconds: float = 2.0,
+    include_failed: bool = False,
+    cookies_browser: str = "",
+    analyzer: Analyzer | None = None,
+) -> dict[str, Any]:
+    """Process pending (and optionally failed) queue items with polite rate-limit jitter."""
+    config.ensure_dirs()
+    queue = QueueStore(config.queue_path)
+    candidates = [
+        item
+        for item in queue.load()
+        if item.status == "pending" or (include_failed and item.status == "failed")
+    ]
+    if limit is not None:
+        candidates = candidates[:limit]
+
+    active_analyzer = analyzer or get_analyzer(config)
+    processed: list[dict[str, Any]] = []
+    unavailable: list[dict[str, Any]] = []
+    failed: list[dict[str, Any]] = []
+
+    for idx, item in enumerate(candidates):
+        if idx > 0 and delay_seconds > 0:
+            jitter = random.uniform(0.0, delay_seconds * 0.4)
+            time.sleep(delay_seconds + jitter)
+        try:
+            note = process_queue_item(
+                item,
+                config,
+                analyzer=active_analyzer,
+                cookies_browser=cookies_browser,
+            )
+            processed.append({"id": note.id, "title": note.title, "note_path": note.note_path})
+        except MediaUnavailableError as exc:
+            unavailable.append({"id": item.id, "source_url": item.source_url, "error": str(exc)})
+        except Exception as exc:
+            failed.append({"id": item.id, "source_url": item.source_url, "error": str(exc)})
+
+    return {
+        "attempted": len(candidates),
+        "processed": len(processed),
+        "unavailable": len(unavailable),
+        "failed": len(failed),
+        "results": {
+            "processed": processed,
+            "unavailable": unavailable,
+            "failed": failed,
+        },
+    }
+
+
+def reindex_vault(config: FeedBrainConfig) -> dict[str, Any]:
+    """Rebuild .feedbrain/index.db and Topic MOCs from canonical Obsidian Markdown files."""
+    config.ensure_dirs()
+    notes = iter_vault_notes(config)
+    index = SearchIndex(config.index_db_path)
+    count = index.rebuild(notes)
+
+    domains = sorted({note.domain for note in notes})
+    if config.update_topic_mocs:
+        for dom in domains:
+            rebuild_topic_moc(dom, config)
+
+    return {"indexed": count, "domains": domains}

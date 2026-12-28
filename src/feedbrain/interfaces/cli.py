@@ -1,0 +1,458 @@
+"""Thin FeedBrain CLI with lazy imports for fast agent search startup (~40-60ms)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+from feedbrain import __version__
+from feedbrain.config import init_vault, load_config
+
+
+def _split_csv_list(values: list[str] | None) -> list[str]:
+    result: list[str] = []
+    for raw in values or []:
+        for part in raw.split(","):
+            cleaned = part.strip()
+            if cleaned:
+                result.append(cleaned)
+    return result
+
+
+def _emit_json(payload: Any) -> None:
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
+
+
+def _cmd_init(args: argparse.Namespace) -> int:
+    config = init_vault(
+        args.vault,
+        root_folder=args.root_folder,
+        analyzer=args.analyzer,
+        gemini_model=args.gemini_model,
+        set_global_default=not args.no_global_default,
+    )
+    payload = {
+        "vault_path": str(config.vault_path),
+        "kb_root": str(config.kb_root),
+        "meta_dir": str(config.meta_dir),
+        "analyzer": config.analyzer,
+        "gemini_model": config.gemini_model,
+    }
+    if args.json:
+        _emit_json(payload)
+    else:
+        print(f"Initialized FeedBrain vault at: {config.vault_path}")
+        print(f"  Obsidian notes: {config.items_dir}")
+        print(f"  Assets folder:  {config.assets_dir}")
+        print(f"  Topic MOCs:     {config.topics_dir}")
+        print(f"  Hidden meta:    {config.meta_dir}")
+    return 0
+
+
+def _cmd_add(args: argparse.Namespace) -> int:
+    from feedbrain.core.analyzer import get_analyzer
+    from feedbrain.core.pipeline import add_and_process
+
+    config = load_config(explicit_vault=args.vault)
+    analyzer = get_analyzer(config, override=args.analyzer) if not args.queue_only else None
+    result = add_and_process(
+        args.source,
+        config,
+        collections=_split_csv_list(args.collection),
+        tags=_split_csv_list(args.tags),
+        user_note=args.note or "",
+        cookies_browser=args.cookies or "",
+        analyzer=analyzer,
+        force=args.force,
+        queue_only=args.queue_only,
+    )
+    if args.json:
+        _emit_json(result)
+        return 0
+
+    status = result["status"]
+    if status == "queued":
+        item = result["item"]
+        verb = "Queued" if result["is_new"] else "Updated in queue"
+        print(f"{verb}: {item['id']} ({item['source_url']})")
+    elif status == "already_processed":
+        print(f"Already processed: {result['item']['id']} -> {result['note_path']}")
+        print("Pass --force to re-analyze while preserving your ## My Notes section.")
+    else:
+        note = result["note"]
+        print(f"Saved [{note['signal_score']}/5] {note['title']}")
+        print(f"  ID:     {note['id']}")
+        print(f"  Domain: {note['domain']} | Media: {note['media_type']}")
+        print(f"  Note:   {note['note_path']}")
+    return 0
+
+
+def _cmd_import(args: argparse.Namespace) -> int:
+    from feedbrain.core.ingest import (
+        QueueStore,
+        filter_records_by_collections,
+        parse_import_file,
+    )
+
+    config = load_config(explicit_vault=args.vault)
+    config.ensure_dirs()
+    import_path = Path(args.file).expanduser().resolve()
+    if not import_path.is_file():
+        print(f"Error: import file not found: {import_path}", file=sys.stderr)
+        return 1
+
+    records = parse_import_file(import_path)
+    allowed_cols = _split_csv_list(args.collection)
+    filtered = filter_records_by_collections(records, allowed_cols)
+
+    queue = QueueStore(config.queue_path)
+    summary = queue.import_records(
+        filtered,
+        extra_tags=_split_csv_list(args.tags),
+        limit=args.limit,
+        dry_run=args.dry_run,
+    )
+
+    if args.sync and not args.dry_run and summary["added"] > 0:
+        from feedbrain.core.analyzer import get_analyzer
+        from feedbrain.core.pipeline import sync_queue
+
+        analyzer = get_analyzer(config, override=args.analyzer)
+        summary["sync"] = sync_queue(
+            config,
+            limit=args.limit,
+            delay_seconds=args.delay,
+            cookies_browser=args.cookies or "",
+            analyzer=analyzer,
+        )
+
+    if args.json:
+        _emit_json(summary)
+    else:
+        prefix = "[DRY RUN] " if args.dry_run else ""
+        print(
+            f"{prefix}Parsed {len(records)} item(s), matched {len(filtered)}, "
+            f"added {summary['added']}, merged {summary['merged']}, skipped {summary['skipped']}."
+        )
+        if "sync" in summary:
+            s = summary["sync"]
+            print(
+                f"Synced {s['attempted']}: {s['processed']} processed, "
+                f"{s['unavailable']} unavailable, {s['failed']} failed."
+            )
+    return 0
+
+
+def _cmd_sync(args: argparse.Namespace) -> int:
+    from feedbrain.core.analyzer import get_analyzer
+    from feedbrain.core.pipeline import sync_queue
+
+    config = load_config(explicit_vault=args.vault)
+    analyzer = get_analyzer(config, override=args.analyzer)
+    result = sync_queue(
+        config,
+        limit=args.limit,
+        delay_seconds=args.delay,
+        include_failed=args.retry_failed,
+        cookies_browser=args.cookies or "",
+        analyzer=analyzer,
+    )
+    if args.json:
+        _emit_json(result)
+    else:
+        print(
+            f"Processed {result['processed']}/{result['attempted']} "
+            f"(unavailable: {result['unavailable']}, failed: {result['failed']})."
+        )
+        for ok in result["results"]["processed"]:
+            print(f"  + [{ok['id']}] {ok['title']} -> {ok['note_path']}")
+        for err in result["results"]["unavailable"]:
+            print(f"  ! [{err['id']}] unavailable: {err['error']}")
+        for err in result["results"]["failed"]:
+            print(f"  x [{err['id']}] failed: {err['error']}")
+    return 0
+
+
+def _cmd_search(args: argparse.Namespace) -> int:
+    # Fast path: only stdlib sqlite3 + json
+    from feedbrain.core.search import SearchIndex
+
+    config = load_config(explicit_vault=args.vault)
+    index = SearchIndex(config.index_db_path)
+    hits = index.search(
+        args.query or "",
+        domain=args.domain,
+        tag=args.tag,
+        collection=args.collection,
+        media_type=args.media_type,
+        platform=args.platform,
+        min_score=args.min_score,
+        limit=args.limit,
+    )
+    if args.json:
+        _emit_json([h.to_dict() for h in hits])
+        return 0
+
+    if not hits:
+        print("No matching notes found.")
+        return 0
+
+    for hit in hits:
+        tags_str = ", ".join(hit.tags[:5])
+        print(f"[{hit.signal_score}/5] {hit.id} — {hit.title}")
+        print(f"  domain={hit.domain} | media={hit.media_type} | tags=[{tags_str}]")
+        if hit.tldr:
+            print(f"  TL;DR: {hit.tldr}")
+        print(f"  Note:  {hit.note_path}")
+    return 0
+
+
+def _cmd_show(args: argparse.Namespace) -> int:
+    # Fast path: resolve note path via SQLite index first, then read Markdown directly
+    from feedbrain.core.search import SearchIndex
+
+    config = load_config(explicit_vault=args.vault)
+    index = SearchIndex(config.index_db_path)
+    row = index.get_by_id(args.id)
+
+    note_file: Path | None = None
+    if row and row.get("note_path"):
+        candidate = config.vault_path / row["note_path"]
+        if candidate.is_file():
+            note_file = candidate
+
+    if note_file is None:
+        from feedbrain.core.vault import find_existing_note_file
+
+        note_file = find_existing_note_file(args.id, config)
+
+    if note_file is None or not note_file.is_file():
+        print(f"Note not found for id: {args.id}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        from feedbrain.core.vault import parse_note_file
+
+        note = parse_note_file(note_file, vault_path=config.vault_path)
+        _emit_json(note.to_dict())
+    else:
+        print(note_file.read_text(encoding="utf-8"), end="")
+    return 0
+
+
+def _cmd_list(args: argparse.Namespace) -> int:
+    config = load_config(explicit_vault=args.vault)
+    if args.status:
+        from feedbrain.core.ingest import QueueStore
+
+        queue = QueueStore(config.queue_path)
+        status_filter = None if args.status == "all" else args.status
+        items = queue.list_items(status=status_filter)
+        if args.json:
+            _emit_json([i.to_dict() for i in items])
+            return 0
+        if not items:
+            print(f"No queue items with status '{args.status}'.")
+            return 0
+        for item in items:
+            cols = f" collections={item.collections}" if item.collections else ""
+            print(f"[{item.status:11}] {item.id} ({item.platform}) {item.source_url}{cols}")
+        return 0
+
+    from feedbrain.core.search import SearchIndex
+
+    index = SearchIndex(config.index_db_path)
+    hits = index.search(
+        "",
+        domain=args.domain,
+        tag=args.tag,
+        min_score=args.min_score,
+        limit=args.limit,
+    )
+    if args.json:
+        _emit_json([h.to_dict() for h in hits])
+        return 0
+    if not hits:
+        print("No indexed notes yet. Run `feedbrain add <url>` or `feedbrain reindex`.")
+        return 0
+    for hit in hits:
+        print(
+            f"[{hit.signal_score}/5] {hit.id} ({hit.domain}/{hit.media_type}) — {hit.title}"
+        )
+    return 0
+
+
+def _cmd_reindex(args: argparse.Namespace) -> int:
+    from feedbrain.core.pipeline import reindex_vault
+
+    config = load_config(explicit_vault=args.vault)
+    result = reindex_vault(config)
+    if args.json:
+        _emit_json(result)
+    else:
+        print(
+            f"Reindexed {result['indexed']} note(s) across {len(result['domains'])} domain(s)."
+        )
+    return 0
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    from feedbrain.core.ingest import QueueStore
+    from feedbrain.core.search import SearchIndex
+
+    config = load_config(explicit_vault=args.vault)
+    queue = QueueStore(config.queue_path)
+    q_items = queue.load()
+    q_counts: dict[str, int] = {"pending": 0, "done": 0, "failed": 0, "unavailable": 0}
+    for item in q_items:
+        q_counts[item.status] = q_counts.get(item.status, 0) + 1
+
+    index = SearchIndex(config.index_db_path)
+    payload = {
+        "vault_path": str(config.vault_path),
+        "kb_root": str(config.kb_root),
+        "analyzer": config.analyzer,
+        "gemini_model": config.gemini_model,
+        "queue": q_counts,
+        "index": index.stats(),
+    }
+    if args.json:
+        _emit_json(payload)
+    else:
+        print(f"FeedBrain Vault: {config.vault_path}")
+        print(f"Analyzer:        {config.analyzer} ({config.gemini_model})")
+        print(f"Indexed Notes:   {payload['index']['total']}")
+        print(
+            f"Queue:           pending={q_counts['pending']} done={q_counts['done']} "
+            f"failed={q_counts['failed']} unavailable={q_counts['unavailable']}"
+        )
+        if payload["index"]["domains"]:
+            dom_str = ", ".join(f"{k}:{v}" for k, v in payload["index"]["domains"].items())
+            print(f"Domains:         {dom_str}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="feedbrain",
+        description="Obsidian-native knowledge base for saved Reels, carousels, and X/Twitter posts.",
+    )
+    parser.add_argument("--version", action="version", version=f"feedbrain {__version__}")
+    parser.add_argument(
+        "--vault",
+        help="Path to your Obsidian vault (overrides FEEDBRAIN_VAULT_PATH).",
+    )
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    # init
+    p_init = sub.add_parser("init", help="Initialize FeedBrain folders inside an Obsidian vault.")
+    p_init.add_argument("--vault", required=True, help="Path to your Obsidian vault directory.")
+    p_init.add_argument("--root-folder", default="FeedBrain", help="Vault folder name (default: FeedBrain).")
+    p_init.add_argument("--analyzer", default="gemini", help="Default analyzer backend (default: gemini).")
+    p_init.add_argument("--gemini-model", default="gemini-2.5-flash", help="Gemini model name.")
+    p_init.add_argument("--no-global-default", action="store_true", help="Do not update ~/.config/feedbrain/config.toml.")
+    p_init.add_argument("--json", action="store_true", help="Output JSON.")
+    p_init.set_defaults(func=_cmd_init)
+
+    # add
+    p_add = sub.add_parser("add", help="Ingest and analyze a single Reel, carousel, X post, or local file/dir.")
+    p_add.add_argument("source", help="Instagram/X/video URL or local file/folder path.")
+    p_add.add_argument("--tags", action="append", help="Comma-separated tags to attach.")
+    p_add.add_argument("--collection", action="append", help="Comma-separated collection names.")
+    p_add.add_argument("--note", help="Optional personal context note saved under ## My Notes.")
+    p_add.add_argument("--cookies", help="Browser name for yt-dlp/gallery-dl --cookies-from-browser (e.g. chrome).")
+    p_add.add_argument("--analyzer", help="Override analyzer backend (e.g. gemini, stub).")
+    p_add.add_argument("--force", action="store_true", help="Re-analyze even if already processed.")
+    p_add.add_argument("--queue-only", action="store_true", help="Only enqueue without downloading/analyzing yet.")
+    p_add.add_argument("--json", action="store_true", help="Output JSON.")
+    p_add.set_defaults(func=_cmd_add)
+
+    # import
+    p_imp = sub.add_parser("import", help="Import URLs from an Instagram Data Export JSON or text file.")
+    p_imp.add_argument("file", help="Path to saved_collections.json, saved_posts.json, or urls.txt.")
+    p_imp.add_argument("--collection", action="append", help="Filter by collection name (repeatable/comma-separated).")
+    p_imp.add_argument("--tags", action="append", help="Extra tags to add to imported items.")
+    p_imp.add_argument("--limit", type=int, help="Maximum number of items to import.")
+    p_imp.add_argument("--dry-run", action="store_true", help="Preview import without modifying the queue.")
+    p_imp.add_argument("--sync", action="store_true", help="Immediately process newly imported items.")
+    p_imp.add_argument("--delay", type=float, default=2.0, help="Seconds between items when --sync is set.")
+    p_imp.add_argument("--cookies", help="Browser name for cookies when --sync is set.")
+    p_imp.add_argument("--analyzer", help="Override analyzer backend when --sync is set.")
+    p_imp.add_argument("--json", action="store_true", help="Output JSON.")
+    p_imp.set_defaults(func=_cmd_import)
+
+    # sync
+    p_sync = sub.add_parser("sync", help="Process pending items in .feedbrain/queue.json.")
+    p_sync.add_argument("--limit", type=int, help="Maximum items to process in this run.")
+    p_sync.add_argument("--delay", type=float, default=2.0, help="Polite base delay (seconds) between downloads.")
+    p_sync.add_argument("--retry-failed", action="store_true", help="Also retry previously failed items.")
+    p_sync.add_argument("--cookies", help="Browser name for --cookies-from-browser.")
+    p_sync.add_argument("--analyzer", help="Override analyzer backend (e.g. gemini, stub).")
+    p_sync.add_argument("--json", action="store_true", help="Output JSON.")
+    p_sync.set_defaults(func=_cmd_sync)
+
+    # search
+    p_search = sub.add_parser("search", help="Fast full-text search across your FeedBrain Obsidian notes.")
+    p_search.add_argument("query", nargs="?", default="", help="Search query (leave empty to browse by filters).")
+    p_search.add_argument("--domain", help="Filter by primary domain (e.g. frontend, ai-agents).")
+    p_search.add_argument("--tag", help="Filter by tag.")
+    p_search.add_argument("--collection", help="Filter by saved collection.")
+    p_search.add_argument("--media-type", help="Filter by media type (reel, carousel, image, x_video, etc.).")
+    p_search.add_argument("--platform", help="Filter by platform (instagram, x, local, etc.).")
+    p_search.add_argument("--min-score", type=int, default=1, help="Minimum signal score 1-5 (default: 1).")
+    p_search.add_argument("--limit", type=int, default=5, help="Maximum results to return (default: 5).")
+    p_search.add_argument("--json", action="store_true", help="Output JSON for agent consumption.")
+    p_search.set_defaults(func=_cmd_search)
+
+    # show
+    p_show = sub.add_parser("show", help="Print a specific FeedBrain note by ID.")
+    p_show.add_argument("id", help="Canonical item ID (e.g. ig_C8xYz123).")
+    p_show.add_argument("--json", action="store_true", help="Output structured JSON.")
+    p_show.set_defaults(func=_cmd_show)
+
+    # list
+    p_list = sub.add_parser("list", help="List indexed notes or queue items.")
+    p_list.add_argument("--domain", help="Filter indexed notes by domain.")
+    p_list.add_argument("--tag", help="Filter indexed notes by tag.")
+    p_list.add_argument("--min-score", type=int, default=1, help="Minimum signal score (default: 1).")
+    p_list.add_argument("--limit", type=int, default=20, help="Maximum notes to display.")
+    p_list.add_argument(
+        "--status",
+        choices=["all", "pending", "done", "failed", "unavailable"],
+        help="List queue items by status instead of indexed notes.",
+    )
+    p_list.add_argument("--json", action="store_true", help="Output JSON.")
+    p_list.set_defaults(func=_cmd_list)
+
+    # reindex
+    p_reidx = sub.add_parser("reindex", help="Rebuild .feedbrain/index.db and Topic MOCs from Obsidian notes.")
+    p_reidx.add_argument("--json", action="store_true", help="Output JSON.")
+    p_reidx.set_defaults(func=_cmd_reindex)
+
+    # status
+    p_stat = sub.add_parser("status", help="Show FeedBrain vault, queue, and index stats.")
+    p_stat.add_argument("--json", action="store_true", help="Output JSON.")
+    p_stat.set_defaults(func=_cmd_status)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return int(args.func(args))
+    except FileNotFoundError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

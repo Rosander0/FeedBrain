@@ -1,0 +1,51 @@
+"""Tests for multimodal analyzer payload parsing and context formatting."""
+
+from __future__ import annotations
+
+from feedbrain.core.analyzer import build_context_text, parse_analyzer_payload
+from feedbrain.models import MediaBundle
+
+
+def test_parse_analyzer_payload_strips_fences_and_clamps_score() -> None:
+    bundle = MediaBundle(
+        item_id="ig_XYZ789",
+        source_url="https://www.instagram.com/reel/XYZ789/",
+        platform="instagram",
+        media_type="reel",
+        creator="@csswizard",
+        caption="Drop-in CSS scroll-driven animation!",
+        collections=["Frontend"],
+        tags=["css"],
+    )
+    raw = """```json
+    {
+      "title": "CSS Scroll-Driven Reveal Animation",
+      "domain": "Frontend",
+      "tags": ["scroll-animation", "CSS", "zero-js"],
+      "signal_score": 9,
+      "tldr": "Uses animation-timeline: view() for native scroll reveals without JS.",
+      "when_to_use": ["Animating sections on scroll without IntersectionObserver"],
+      "playbook": ["Apply animation-timeline: view() and animation-range: entry 0% cover 30%."],
+      "code_snippets": [
+        {
+          "language": "CSS",
+          "description": "Reveal rule",
+          "code": ".reveal { animation: fadeIn linear both; animation-timeline: view(); }"
+        }
+      ],
+      "tools_and_links": ["MDN animation-timeline"],
+      "visual_notes": ["Cards fade and slide up 16px smoothly on scroll."]
+    }
+    ```"""
+    note = parse_analyzer_payload(raw, bundle, analyzer_name="gemini-2.5-flash")
+    assert note.id == "ig_XYZ789"
+    assert note.domain == "frontend"
+    assert note.signal_score == 5
+    assert "feedbrain" in note.tags
+    assert "scroll-animation" in note.tags
+    assert len(note.code_snippets) == 1
+    assert note.code_snippets[0].language == "css"
+
+    ctx = build_context_text(bundle)
+    assert "@csswizard" in ctx
+    assert "Drop-in CSS scroll-driven animation!" in ctx
