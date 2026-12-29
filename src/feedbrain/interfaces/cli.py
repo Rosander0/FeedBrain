@@ -353,7 +353,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--vault", required=True, help="Path to your Obsidian vault directory.")
     p_init.add_argument("--root-folder", default="FeedBrain", help="Vault folder name (default: FeedBrain).")
     p_init.add_argument("--analyzer", default="gemini", help="Default analyzer backend (default: gemini).")
-    p_init.add_argument("--gemini-model", default="gemini-2.5-flash", help="Gemini model name.")
+    p_init.add_argument("--gemini-model", default="gemini-3.5-flash-lite", help="Gemini model name.")
     p_init.add_argument("--no-global-default", action="store_true", help="Do not update ~/.config/feedbrain/config.toml.")
     p_init.add_argument("--json", action="store_true", help="Output JSON.")
     p_init.set_defaults(func=_cmd_init)

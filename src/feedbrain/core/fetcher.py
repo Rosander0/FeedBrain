@@ -23,10 +23,21 @@ _UNAVAILABLE_PATTERNS = (
     "removed",
     "deleted",
     "unavailable",
-    "login required",
     "requested content is not available",
     "status code 404",
 )
+
+_AUTH_REQUIRED_PATTERNS = (
+    "401 unauthorized",
+    "login required",
+    "authentication required",
+    "http error 401",
+)
+
+
+def _is_auth_error(stderr: str) -> bool:
+    lowered = stderr.lower()
+    return any(pattern in lowered for pattern in _AUTH_REQUIRED_PATTERNS)
 
 
 class MediaFetchError(RuntimeError):
@@ -56,10 +67,11 @@ def choose_fetch_strategy(item: QueueItem) -> str:
 
 def _resolve_tool(name: str) -> str:
     """Prefer binaries co-located with the current Python venv before falling back to PATH."""
-    venv_bin = Path(sys.executable).parent / name
-    if venv_bin.is_file():
-        return str(venv_bin)
-    return shutil.which(name) or name
+    return (
+        shutil.which(name, path=str(Path(sys.executable).parent))
+        or shutil.which(name)
+        or name
+    )
 
 
 def has_ffmpeg() -> bool:
@@ -279,15 +291,23 @@ def _extract_caption_from_meta(meta: dict[str, Any]) -> str:
 
 
 def _extract_creator_from_meta(meta: dict[str, Any]) -> str:
-    for key in ("uploader_id", "channel", "uploader", "username", "author"):
+    fallback = ""
+    for key in ("username", "uploader_id", "channel", "uploader", "author"):
         val = meta.get(key)
+        handle = ""
         if isinstance(val, str) and val.strip():
-            return val.strip() if val.startswith("@") else f"@{val.strip()}"
-        if isinstance(val, dict):
-            handle = val.get("name") or val.get("nick") or val.get("username")
-            if isinstance(handle, str) and handle.strip():
-                return handle.strip() if handle.startswith("@") else f"@{handle.strip()}"
-    return ""
+            handle = val.strip()
+        elif isinstance(val, dict):
+            raw = val.get("name") or val.get("nick") or val.get("username")
+            if isinstance(raw, str) and raw.strip():
+                handle = raw.strip()
+        if not handle:
+            continue
+        if key == "uploader_id" and handle.lstrip("@").isdigit():
+            fallback = fallback or f"@{handle.lstrip('@')}"
+            continue
+        return handle if handle.startswith("@") else f"@{handle}"
+    return fallback
 
 
 def _fetch_local(item: QueueItem, work_dir: Path, config: FeedBrainConfig) -> MediaBundle:
@@ -363,6 +383,20 @@ def _fetch_local(item: QueueItem, work_dir: Path, config: FeedBrainConfig) -> Me
     raise MediaUnavailableError(f"Unsupported local file format: {path.suffix}")
 
 
+def _cookie_args(cookies_source: str, config: FeedBrainConfig) -> list[str]:
+    """Return yt-dlp/gallery-dl cookie CLI flags for a cookies.txt file or browser name."""
+    spec = (cookies_source or config.cookies_from_browser).strip()
+    if spec:
+        candidate = Path(spec).expanduser()
+        if candidate.is_file():
+            return ["--cookies", str(candidate.resolve())]
+        return ["--cookies-from-browser", spec]
+    default_file = config.meta_dir / "cookies.txt"
+    if default_file.is_file():
+        return ["--cookies", str(default_file)]
+    return []
+
+
 def _fetch_with_gallery_dl(
     item: QueueItem,
     work_dir: Path,
@@ -381,9 +415,7 @@ def _fetch_with_gallery_dl(
         "--write-metadata",
         "--no-mtime",
     ]
-    browser = cookies_browser or config.cookies_from_browser
-    if browser:
-        cmd.extend(["--cookies-from-browser", browser])
+    cmd.extend(_cookie_args(cookies_browser, config))
     cmd.append(item.source_url)
 
     try:
@@ -391,8 +423,21 @@ def _fetch_with_gallery_dl(
     except FileNotFoundError:
         return None
 
-    if proc.returncode != 0 and _is_unavailable_error(proc.stderr):
-        raise MediaUnavailableError(proc.stderr.strip() or "Content unavailable")
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout).strip()
+        if _is_unavailable_error(err):
+            raise MediaUnavailableError(err or "Content unavailable")
+        if _is_auth_error(err):
+            hint = (
+                "Chrome on Windows locks its Cookies DB while open — close Chrome, use Firefox, "
+                "or export Instagram cookies to .feedbrain/cookies.txt."
+                if "permission denied" in err.lower()
+                else "Pass --cookies <browser|cookies.txt>, place .feedbrain/cookies.txt, or set "
+                "cookies_from_browser in .feedbrain/config.toml."
+            )
+            raise MediaFetchError(
+                f"Authentication required by {item.platform} ({err.splitlines()[-1]}). {hint}"
+            )
 
     files = sorted(p for p in gdl_dir.rglob("*") if p.is_file())
     meta_files = [p for p in files if p.suffix.lower() == ".json"]
@@ -400,6 +445,9 @@ def _fetch_with_gallery_dl(
     videos = [p for p in files if p.suffix.lower() in VIDEO_EXTENSIONS]
 
     if not images and not videos:
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout).strip()
+            raise MediaFetchError(err or "gallery-dl failed to download media.")
         return None
 
     merged_meta: dict[str, Any] = {}
@@ -507,9 +555,7 @@ def _fetch_with_yt_dlp(
         "-o",
         out_tpl,
     ]
-    browser = cookies_browser or config.cookies_from_browser
-    if browser:
-        cmd.extend(["--cookies-from-browser", browser])
+    cmd.extend(_cookie_args(cookies_browser, config))
     cmd.append(item.source_url)
 
     try:
@@ -594,10 +640,22 @@ def fetch_media(
         return _fetch_local(item, work_dir, config)
 
     if strategy == "gallery_first":
-        bundle = _fetch_with_gallery_dl(item, work_dir, config, cookies_browser=cookies_browser)
+        gdl_error: MediaFetchError | None = None
+        try:
+            bundle = _fetch_with_gallery_dl(item, work_dir, config, cookies_browser=cookies_browser)
+        except MediaUnavailableError:
+            raise
+        except MediaFetchError as exc:
+            gdl_error = exc
+            bundle = None
         if bundle is not None:
             return bundle
-        return _fetch_with_yt_dlp(item, work_dir, config, cookies_browser=cookies_browser)
+        try:
+            return _fetch_with_yt_dlp(item, work_dir, config, cookies_browser=cookies_browser)
+        except MediaFetchError:
+            if gdl_error is not None:
+                raise gdl_error
+            raise
 
     # video_first (Reels, YouTube, TikTok, generic video) with gallery-dl fallback for image posts
     try:

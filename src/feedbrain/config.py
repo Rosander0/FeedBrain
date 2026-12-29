@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import tomllib
 from dataclasses import dataclass
@@ -11,6 +12,13 @@ from typing import Any
 GLOBAL_CONFIG_DIR = Path.home() / ".config" / "feedbrain"
 GLOBAL_CONFIG_FILE = GLOBAL_CONFIG_DIR / "config.toml"
 VAULT_META_DIRNAME = ".feedbrain"
+
+
+def _default_local_cache_base() -> Path:
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app_data:
+        return Path(local_app_data) / "feedbrain"
+    return Path.home() / ".cache" / "feedbrain"
 
 
 def _escape_toml_string(value: str) -> str:
@@ -39,16 +47,28 @@ class FeedBrainConfig:
     vault_path: Path
     root_folder: str = "FeedBrain"
     analyzer: str = "gemini"
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     max_video_height: int = 720
     keep_carousel_assets: bool = True
     keep_thumbnails: bool = True
     update_topic_mocs: bool = True
     cookies_from_browser: str = ""
+    local_state_dir: str = ""
 
     @property
     def meta_dir(self) -> Path:
         return self.vault_path / VAULT_META_DIRNAME
+
+    @property
+    def state_dir(self) -> Path:
+        """Local directory for SQLite index.db and transient cache (avoids cloud-sync locks)."""
+        spec = self.local_state_dir.strip()
+        if not spec:
+            return self.meta_dir
+        if spec.lower() == "auto":
+            digest = hashlib.sha256(str(self.vault_path.resolve()).encode("utf-8")).hexdigest()[:12]
+            return _default_local_cache_base() / digest
+        return Path(spec).expanduser().resolve()
 
     @property
     def vault_config_path(self) -> Path:
@@ -56,7 +76,7 @@ class FeedBrainConfig:
 
     @property
     def index_db_path(self) -> Path:
-        return self.meta_dir / "index.db"
+        return self.state_dir / "index.db"
 
     @property
     def queue_path(self) -> Path:
@@ -64,7 +84,7 @@ class FeedBrainConfig:
 
     @property
     def cache_dir(self) -> Path:
-        return self.meta_dir / "cache"
+        return self.state_dir / "cache"
 
     @property
     def kb_root(self) -> Path:
@@ -85,6 +105,7 @@ class FeedBrainConfig:
     def ensure_dirs(self) -> None:
         for directory in (
             self.meta_dir,
+            self.state_dir,
             self.cache_dir,
             self.items_dir,
             self.assets_dir,
@@ -137,13 +158,15 @@ def load_config(
         analyzer=os.environ.get("FEEDBRAIN_ANALYZER")
         or str(merged.get("analyzer", "gemini")),
         gemini_model=os.environ.get("FEEDBRAIN_GEMINI_MODEL")
-        or str(merged.get("gemini_model", "gemini-2.5-flash")),
+        or str(merged.get("gemini_model", "gemini-3.5-flash-lite")),
         max_video_height=int(merged.get("max_video_height", 720)),
         keep_carousel_assets=bool(merged.get("keep_carousel_assets", True)),
         keep_thumbnails=bool(merged.get("keep_thumbnails", True)),
         update_topic_mocs=bool(merged.get("update_topic_mocs", True)),
         cookies_from_browser=os.environ.get("FEEDBRAIN_COOKIES_BROWSER")
         or str(merged.get("cookies_from_browser", "")),
+        local_state_dir=os.environ.get("FEEDBRAIN_LOCAL_STATE_DIR")
+        or str(merged.get("local_state_dir", "")),
     )
 
 
@@ -162,7 +185,7 @@ def init_vault(
     *,
     root_folder: str = "FeedBrain",
     analyzer: str = "gemini",
-    gemini_model: str = "gemini-2.5-flash",
+    gemini_model: str = "gemini-3.5-flash-lite",
     set_global_default: bool = True,
 ) -> FeedBrainConfig:
     """Initialize a FeedBrain directory layout inside an Obsidian vault."""
@@ -188,6 +211,7 @@ def init_vault(
                     f"keep_thumbnails = {'true' if config.keep_thumbnails else 'false'}",
                     f"update_topic_mocs = {'true' if config.update_topic_mocs else 'false'}",
                     'cookies_from_browser = ""',
+                    'local_state_dir = ""',
                     "",
                 ]
             ),
@@ -201,7 +225,8 @@ def init_vault(
             "index.db\n"
             "index.db-shm\n"
             "index.db-wal\n"
-            "cache/\n",
+            "cache/\n"
+            "cookies.txt\n",
             encoding="utf-8",
         )
 

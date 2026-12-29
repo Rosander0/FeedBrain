@@ -2,8 +2,35 @@
 
 from __future__ import annotations
 
-from feedbrain.core.analyzer import build_context_text, parse_analyzer_payload
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+from feedbrain.core.analyzer import GeminiAnalyzer, build_context_text, parse_analyzer_payload
 from feedbrain.models import MediaBundle
+
+
+def test_gemini_analyzer_retries_on_503_and_fails_fast_on_400() -> None:
+    analyzer = GeminiAnalyzer(retry_delays=(0.0, 0.0))
+
+    class Fake503(RuntimeError):
+        code = 503
+
+    client = MagicMock()
+    client.models.generate_content.side_effect = [Fake503("503 UNAVAILABLE"), SimpleNamespace(text="ok")]
+    resp = analyzer._generate_with_retry(client, ["hi"], None)
+    assert resp.text == "ok"
+    assert client.models.generate_content.call_count == 2
+
+    class Fake400(RuntimeError):
+        code = 400
+
+    client_bad = MagicMock()
+    client_bad.models.generate_content.side_effect = Fake400("400 INVALID_ARGUMENT")
+    with pytest.raises(Fake400):
+        analyzer._generate_with_retry(client_bad, ["hi"], None)
+    assert client_bad.models.generate_content.call_count == 1
 
 
 def test_parse_analyzer_payload_strips_fences_and_clamps_score() -> None:

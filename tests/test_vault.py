@@ -5,8 +5,37 @@ from __future__ import annotations
 from pathlib import Path
 
 from feedbrain.config import init_vault
-from feedbrain.core.vault import parse_note_file, write_note
-from feedbrain.models import CodeSnippet, FeedNote
+from feedbrain.core.vault import copy_vault_assets, parse_note_file, render_note_markdown, write_note
+from feedbrain.models import CodeSnippet, FeedNote, MediaBundle
+
+
+def test_single_image_post_avoids_duplicate_slide_asset_and_embed(tmp_path: Path) -> None:
+    config = init_vault(tmp_path / "ObsidianVault", set_global_default=False)
+    img = tmp_path / "infographic.jpg"
+    img.write_bytes(b"fake-jpg")
+
+    bundle = MediaBundle(
+        item_id="ig_single",
+        source_url="https://www.instagram.com/p/single/",
+        platform="instagram",
+        media_type="image",
+        image_paths=[img],
+        thumbnail_path=img,
+    )
+    assets = copy_vault_assets(bundle, config)
+    assert assets == ["FeedBrain/Assets/ig_single/thumb.jpg"]
+
+    md = render_note_markdown(
+        FeedNote(
+            id="ig_single",
+            title="Font Pairing Grid",
+            source=bundle.source_url,
+            platform="instagram",
+            media_type="image",
+            assets=["FeedBrain/Assets/ig_single/thumb.jpg", "FeedBrain/Assets/ig_single/slide-01.jpg"],
+        )
+    )
+    assert md.count("![[") == 1
 
 
 def test_write_and_parse_obsidian_note_roundtrip(tmp_path: Path) -> None:

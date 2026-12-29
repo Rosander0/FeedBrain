@@ -2,12 +2,71 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from feedbrain.config import init_vault
-from feedbrain.core.fetcher import choose_fetch_strategy, fetch_media
+from feedbrain.core.fetcher import (
+    MediaFetchError,
+    _cookie_args,
+    _extract_creator_from_meta,
+    _resolve_tool,
+    choose_fetch_strategy,
+    fetch_media,
+)
 from feedbrain.models import QueueItem
+
+
+def test_cookie_args_supports_browser_and_cookies_file(tmp_path: Path) -> None:
+    config = init_vault(tmp_path / "vault", set_global_default=False)
+    assert _cookie_args("", config) == []
+    assert _cookie_args("chrome", config) == ["--cookies-from-browser", "chrome"]
+
+    default_cookies = config.meta_dir / "cookies.txt"
+    default_cookies.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    assert _cookie_args("", config) == ["--cookies", str(default_cookies)]
+    assert _cookie_args(str(default_cookies), config) == ["--cookies", str(default_cookies)]
+
+
+def test_extract_creator_prefers_handle_over_numeric_uploader_id() -> None:
+    meta = {"uploader": "artem novitckii", "uploader_id": "47640533743", "channel": "artem.novitckii"}
+    assert _extract_creator_from_meta(meta) == "@artem.novitckii"
+    assert _extract_creator_from_meta({"uploader_id": "elonmusk", "channel": "Elon"}) == "@elonmusk"
+    assert _extract_creator_from_meta({"uploader_id": "12345"}) == "@12345"
+
+
+def test_gallery_first_surfaces_auth_error_over_ytdlp_no_video(tmp_path: Path) -> None:
+    config = init_vault(tmp_path / "vault", set_global_default=False)
+    item = QueueItem(
+        id="ig_post",
+        source_url="https://www.instagram.com/p/Dg31KsOxw4p/",
+        platform="instagram",
+    )
+    gdl_401 = subprocess.CompletedProcess(
+        args=["gallery-dl"],
+        returncode=1,
+        stdout="",
+        stderr="[instagram][error] HttpError: '401 Unauthorized' for 'https://www.instagram.com/api/v1/media/1/info/'",
+    )
+    yt_novid = subprocess.CompletedProcess(
+        args=["yt-dlp"],
+        returncode=1,
+        stdout="",
+        stderr="ERROR: [Instagram] Dg31KsOxw4p: There is no video in this post",
+    )
+    with patch("feedbrain.core.fetcher._run_cmd", side_effect=[gdl_401, yt_novid]):
+        with pytest.raises(MediaFetchError, match="--cookies"):
+            fetch_media(item, config)
+
+
+def test_resolve_tool_finds_venv_binary() -> None:
+    resolved = Path(_resolve_tool("yt-dlp"))
+    assert resolved.is_file()
+    assert resolved.parent == Path(sys.executable).parent
 
 
 def test_choose_fetch_strategy_routes_correctly() -> None:

@@ -51,13 +51,22 @@ def copy_vault_assets(bundle: MediaBundle, config: FeedBrainConfig) -> list[str]
 
     dest_dir.mkdir(parents=True, exist_ok=True)
 
+    copied_thumb_src: Path | None = None
     if config.keep_thumbnails and bundle.thumbnail_path and bundle.thumbnail_path.is_file():
         ext = bundle.thumbnail_path.suffix.lower() or ".jpg"
         thumb_dst = dest_dir / f"thumb{ext}"
         shutil.copy2(bundle.thumbnail_path, thumb_dst)
+        copied_thumb_src = bundle.thumbnail_path.resolve()
         asset_rel_paths.append(thumb_dst.relative_to(config.vault_path).as_posix())
 
-    if should_copy_slides and bundle.image_paths:
+    # Skip duplicating a single image as slide-01 when it was already copied as thumb
+    is_single_same_image = (
+        copied_thumb_src is not None
+        and len(bundle.image_paths) == 1
+        and bundle.image_paths[0].is_file()
+        and bundle.image_paths[0].resolve() == copied_thumb_src
+    )
+    if should_copy_slides and bundle.image_paths and not is_single_same_image:
         for idx, img_path in enumerate(bundle.image_paths[:15], start=1):
             if not img_path.is_file():
                 continue
@@ -220,9 +229,14 @@ def render_note_markdown(note: FeedNote) -> str:
     if thumb_assets:
         lines.append(f"![[{thumb_assets[0]}|320]]")
         lines.append("")
+        # Avoid re-embedding a single duplicate slide on single-image posts
+        bottom_slides = [] if (note.media_type == "image" and len(slide_assets) == 1) else slide_assets
     elif slide_assets:
         lines.append(f"![[{slide_assets[0]}|360]]")
         lines.append("")
+        bottom_slides = slide_assets[1:]
+    else:
+        bottom_slides = []
 
     lines.append("## TL;DR")
     lines.append(note.tldr or "_No summary extracted._")
@@ -261,14 +275,14 @@ def render_note_markdown(note: FeedNote) -> str:
             lines.append(f"- {tool}")
         lines.append("")
 
-    if note.visual_notes or slide_assets:
+    if note.visual_notes or bottom_slides:
         lines.append("## Visual & Design Notes")
         for vnote in note.visual_notes:
             lines.append(f"- {vnote}")
-        if slide_assets:
+        if bottom_slides:
             if note.visual_notes:
                 lines.append("")
-            for slide in slide_assets:
+            for slide in bottom_slides:
                 lines.append(f"![[{slide}|400]]")
         lines.append("")
 

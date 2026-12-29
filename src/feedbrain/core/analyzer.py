@@ -14,47 +14,50 @@ from feedbrain.core.ingest import merge_unique, normalize_tag
 from feedbrain.models import CodeSnippet, FeedNote, MediaBundle, today_iso
 
 EXTRACTION_PROMPT = """\
-You are FeedBrain, an expert technical knowledge distiller building an Obsidian knowledge base \
-specifically so AI coding/product agents can reuse high-signal techniques, workflows, UI patterns, \
-prompts, and tools from saved short-form videos, reels, carousels, and X/Twitter posts.
+You are FeedBrain, an expert knowledge distiller building an Obsidian knowledge base for both \
+the user and their AI agents to retrieve and apply high-signal techniques, workflows, UI patterns, \
+prompts, tools, playbooks, and curated references from saved short-form videos, reels, carousels, \
+and X/Twitter posts across tech and everyday domains.
 
 Analyze the attached media (video, slideshow frames, and/or ordered carousel images) together with \
 the post metadata/caption below.
 
 Rules:
-1. Extract concrete, actionable knowledge that an AI agent can actually execute or apply.
+1. Extract concrete, actionable knowledge that a person or AI agent can actually execute or apply.
 2. Read ALL visible on-screen text, slide text, code snippets, terminal commands, UI animations, \
-   and diagrams — do not rely only on spoken audio.
-3. If any code, URL, or on-screen text is blurry or cut off, write `[unclear]` instead of guessing.
-4. Score `signal_score` strictly from 1 to 5:
+   and diagrams — do not rely only on spoken audio or the post caption (captions are often clickbait or empty).
+3. When an image, infographic, or carousel is a grid, checklist, table, or numbered list (e.g. 12 font \
+   pairings, 10 tips, 7 games/tools), transcribe ALL visible items rather than sampling only a few examples.
+4. If any code, URL, or on-screen text is blurry or cut off, write `[unclear]` instead of guessing.
+5. Score `signal_score` strictly from 1 to 5 based on actionable value within its domain:
    - 1 = entertainment / meme / vague hype with no actionable insight
-   - 2 = lightweight opinion or surface-level mention
-   - 3 = solid tip, tool discovery, or reference worth recalling
-   - 4 = clear repeatable workflow, UI/design pattern, or architecture technique
-   - 5 = dense, high-craft playbook with concrete code/prompts/steps an agent can apply directly
-5. Return ONLY a valid JSON object matching this exact schema (no markdown fences):
+   - 2 = lightweight opinion, aesthetic clip, or surface-level mention
+   - 3 = solid tip, tool/resource discovery, or reference list worth recalling
+   - 4 = clear repeatable workflow, UI/design pattern, routine, or architecture technique
+   - 5 = dense, high-craft playbook with concrete code/prompts/steps ready to apply directly
+6. Return ONLY a valid JSON object matching this exact schema (no markdown fences):
 
 {
   "title": "Short, descriptive, specific title (5-10 words)",
-  "domain": "Single primary lowercase domain slug (e.g. frontend, ai-agents, prompting, backend, devops, design, productivity, marketing, general)",
+  "domain": "Single primary lowercase domain slug (e.g. frontend, backend, ai-agents, engineering, prompting, devops, design, productivity, learning, career, marketing, finance, health, communication, cooking, gaming, lifestyle, general)",
   "tags": ["3 to 8 lowercase hyphenated tags"],
   "signal_score": 4,
   "tldr": "2-3 crisp sentences summarizing the core technique and why it matters.",
   "when_to_use": [
-    "Concrete situation/trigger when an AI agent should retrieve and apply this note"
+    "Concrete situation/trigger when the user or an AI agent should retrieve and apply this note"
   ],
   "playbook": [
-    "Ordered, concrete actionable steps, rules, or gotchas extracted from the media"
+    "Ordered, concrete actionable steps, rules, complete list items, or gotchas extracted from the media"
   ],
   "code_snippets": [
     {
       "language": "css",
       "description": "Short label of what this snippet/prompt/command does",
-      "code": "Exact transcribed code, prompt, or CLI command"
+      "code": "Exact transcribed code, prompt, or CLI command (do NOT put bare URLs or repo links here; return [] if no actual code/commands)"
     }
   ],
   "tools_and_links": [
-    "Tool, library, repo, or URL mentioned in audio, slides, or caption"
+    "Tool, library, or repo mentioned — pair name with URL when visible (e.g. 'unslop — github.com/heydamir/unslop')"
   ],
   "visual_notes": [
     "Notable visual/UI/animation/layout/diagram details observed on screen"
@@ -169,13 +172,45 @@ def parse_analyzer_payload(
     )
 
 
+_TRANSIENT_HTTP_CODES = {429, 500, 503, 504}
+_TRANSIENT_ERR_MARKERS = ("503", "429", "unavailable", "resource_exhausted", "high demand", "deadline_exceeded")
+
+
+def _is_transient_gemini_error(exc: Exception) -> bool:
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if code in _TRANSIENT_HTTP_CODES:
+        return True
+    msg = str(exc).lower()
+    return any(marker in msg for marker in _TRANSIENT_ERR_MARKERS)
+
+
 class GeminiAnalyzer:
     """Native multimodal video + multi-image analyzer powered by Google Gemini."""
 
-    def __init__(self, model: str = "gemini-2.5-flash", api_key: str | None = None) -> None:
+    def __init__(
+        self,
+        model: str = "gemini-3.5-flash-lite",
+        api_key: str | None = None,
+        retry_delays: tuple[float, ...] = (2.0, 5.0, 10.0),
+    ) -> None:
         self.model = model
         self.name = model
         self.api_key = api_key
+        self.retry_delays = retry_delays
+
+    def _generate_with_retry(self, client: Any, contents: list[Any], config: Any) -> Any:
+        for attempt in range(len(self.retry_delays) + 1):
+            try:
+                return client.models.generate_content(
+                    model=self.model,
+                    contents=contents,
+                    config=config,
+                )
+            except Exception as exc:
+                if attempt >= len(self.retry_delays) or not _is_transient_gemini_error(exc):
+                    raise
+                time.sleep(self.retry_delays[attempt])
+        raise RuntimeError("Unreachable")
 
     def _get_client(self) -> Any:
         api_key = (
@@ -230,10 +265,10 @@ class GeminiAnalyzer:
             contents.append(build_context_text(bundle))
             contents.append(EXTRACTION_PROMPT)
 
-            response = client.models.generate_content(
-                model=self.model,
-                contents=contents,
-                config=types.GenerateContentConfig(
+            response = self._generate_with_retry(
+                client,
+                contents,
+                types.GenerateContentConfig(
                     response_mime_type="application/json",
                     temperature=0.2,
                 ),

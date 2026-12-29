@@ -80,3 +80,18 @@ def test_fts5_search_filters_and_reindex(tmp_path: Path) -> None:
     # Filter by media_type & domain
     hits_domain = index.search("", domain="ai-agents", media_type="x_thread")
     assert [h.id for h in hits_domain] == ["x_203"]
+
+
+def test_local_state_dir_keeps_index_and_cache_outside_cloud_vault(tmp_path: Path) -> None:
+    vault = tmp_path / "GoogleDriveVault"
+    local_state = tmp_path / "local_state"
+    config = init_vault(vault, set_global_default=False)
+    config.local_state_dir = str(local_state)
+    config.ensure_dirs()
+
+    assert config.index_db_path == local_state.resolve() / "index.db"
+    assert config.cache_dir == local_state.resolve() / "cache"
+    assert config.queue_path == vault.resolve() / ".feedbrain" / "queue.json"
+
+    config.local_state_dir = "auto"
+    assert vault.resolve() not in config.index_db_path.parents

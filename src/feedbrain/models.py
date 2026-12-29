@@ -122,7 +122,7 @@ class FeedNote:
     domain: str = "general"
     signal_score: int = 3
     watched_at: str = field(default_factory=today_iso)
-    analyzer: str = "gemini-2.5-flash"
+    analyzer: str = "gemini-3.5-flash-lite"
     tldr: str = ""
     when_to_use: list[str] = field(default_factory=list)
     playbook: list[str] = field(default_factory=list)
