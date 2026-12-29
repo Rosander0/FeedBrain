@@ -97,19 +97,22 @@ def get_video_duration(video_path: Path) -> float | None:
     """Return video duration in seconds via ffprobe if available."""
     if not has_ffprobe():
         return None
-    proc = _run_cmd(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-            str(video_path),
-        ],
-        timeout=30,
-    )
+    try:
+        proc = _run_cmd(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(video_path),
+            ],
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        return None
     if proc.returncode != 0:
         return None
     try:
@@ -118,35 +121,42 @@ def get_video_duration(video_path: Path) -> float | None:
         return None
 
 
-def compress_video(src: Path, dst: Path, *, max_height: int = 720) -> Path:
-    """Downscale video to save multimodal upload bandwidth and tokens."""
+def compress_video(
+    src: Path, dst: Path, *, max_height: int = 720, skip_under_bytes: int = 15 * 1024 * 1024
+) -> Path:
+    """Downscale large videos to save multimodal upload bandwidth and tokens."""
     if not has_ffmpeg():
         return src
+    if src.suffix.lower() == ".mp4" and src.is_file() and src.stat().st_size <= skip_under_bytes:
+        return src
     scale_filter = f"scale=-2:'min({max_height},ih)'"
-    proc = _run_cmd(
-        [
-            "ffmpeg",
-            "-y",
-            "-i",
-            str(src),
-            "-vf",
-            scale_filter,
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "28",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "96k",
-            "-movflags",
-            "+faststart",
-            str(dst),
-        ],
-        timeout=180,
-    )
+    try:
+        proc = _run_cmd(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(src),
+                "-vf",
+                scale_filter,
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "28",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "96k",
+                "-movflags",
+                "+faststart",
+                str(dst),
+            ],
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        return src
     if proc.returncode == 0 and dst.is_file() and dst.stat().st_size > 0:
         return dst
     return src
@@ -156,40 +166,28 @@ def extract_thumbnail(video_path: Path, out_path: Path) -> Path | None:
     """Extract a representative JPEG thumbnail from a video."""
     if not has_ffmpeg():
         return None
-    proc = _run_cmd(
-        [
-            "ffmpeg",
-            "-y",
-            "-ss",
-            "00:00:00.5",
-            "-i",
-            str(video_path),
-            "-frames:v",
-            "1",
-            "-q:v",
-            "3",
-            str(out_path),
-        ],
-        timeout=30,
-    )
-    if proc.returncode == 0 and out_path.is_file():
-        return out_path
-    # Retry at frame 0 for ultra-short clips
-    proc = _run_cmd(
-        [
-            "ffmpeg",
-            "-y",
-            "-i",
-            str(video_path),
-            "-frames:v",
-            "1",
-            "-q:v",
-            "3",
-            str(out_path),
-        ],
-        timeout=30,
-    )
-    return out_path if proc.returncode == 0 and out_path.is_file() else None
+    for extra in (["-ss", "00:00:00.5"], []):
+        try:
+            proc = _run_cmd(
+                [
+                    "ffmpeg",
+                    "-y",
+                    *extra,
+                    "-i",
+                    str(video_path),
+                    "-frames:v",
+                    "1",
+                    "-q:v",
+                    "3",
+                    str(out_path),
+                ],
+                timeout=30,
+            )
+        except subprocess.TimeoutExpired:
+            continue
+        if proc.returncode == 0 and out_path.is_file():
+            return out_path
+    return None
 
 
 def inspect_video_slides(
@@ -199,9 +197,9 @@ def inspect_video_slides(
     duration_seconds: float | None = None,
     max_slides: int = 12,
 ) -> tuple[bool, list[Path]]:
-    """Detect static-image or fast-cut slideshow reels and extract crisp slide frames.
+    """Detect fast-cut slideshow reels and extract crisp slide frames.
 
-    Returns (is_slideshow_or_static, extracted_slide_paths).
+    Returns (is_slideshow, extracted_slide_paths).
     """
     if not has_ffmpeg():
         return False, []
@@ -210,70 +208,52 @@ def inspect_video_slides(
     slides_dir.mkdir(parents=True, exist_ok=True)
 
     # Probe scene-change timestamps
-    proc = _run_cmd(
-        [
-            "ffmpeg",
-            "-i",
-            str(video_path),
-            "-filter:v",
-            "select='gt(scene,0.35)',showinfo",
-            "-f",
-            "null",
-            "-",
-        ],
-        timeout=60,
-    )
+    try:
+        proc = _run_cmd(
+            [
+                "ffmpeg",
+                "-i",
+                str(video_path),
+                "-filter:v",
+                "select='gt(scene,0.35)',showinfo",
+                "-f",
+                "null",
+                "-",
+            ],
+            timeout=45,
+        )
+    except subprocess.TimeoutExpired:
+        return False, []
     scene_timestamps = [
         float(m) for m in re.findall(r"pts_time:([0-9]+(?:\.[0-9]+)?)", proc.stderr)
     ]
 
     duration = duration_seconds or get_video_duration(video_path) or 0.0
 
-    # Case 1: Static-image reel (0 scene cuts across clip > 2s -> check 1s vs mid-frame difference)
-    if len(scene_timestamps) == 0 and duration >= 2.0:
-        static_frame = slides_dir / "slide_01.jpg"
-        thumb = extract_thumbnail(video_path, static_frame)
-        if thumb is not None:
-            # Verify near-zero motion using lower scene threshold (0.05)
-            low_proc = _run_cmd(
+    # Rapid-cut slideshow reel (>= 3 hard cuts and >= 0.4 cuts/sec)
+    if len(scene_timestamps) >= 3 and duration > 0 and (len(scene_timestamps) / duration) >= 0.4:
+        out_pattern = str(slides_dir / "slide_%02d.jpg")
+        try:
+            extract_proc = _run_cmd(
                 [
                     "ffmpeg",
+                    "-y",
                     "-i",
                     str(video_path),
-                    "-filter:v",
-                    "select='gt(scene,0.05)',showinfo",
-                    "-f",
-                    "null",
-                    "-",
+                    "-vf",
+                    "select='eq(n,0)+gt(scene,0.35)'",
+                    "-vsync",
+                    "vfr",
+                    "-frames:v",
+                    str(max_slides),
+                    "-q:v",
+                    "3",
+                    out_pattern,
                 ],
                 timeout=45,
             )
-            minor_cuts = re.findall(r"pts_time:", low_proc.stderr)
-            if len(minor_cuts) == 0:
-                return True, [thumb]
-
-    # Case 2: Rapid-cut slideshow reel (>= 3 cuts and >= 0.4 cuts/sec)
-    if len(scene_timestamps) >= 3 and duration > 0 and (len(scene_timestamps) / duration) >= 0.4:
-        # Extract first frame + scene-change frames (capped at max_slides)
-        out_pattern = str(slides_dir / "slide_%02d.jpg")
-        extract_proc = _run_cmd(
-            [
-                "ffmpeg",
-                "-y",
-                "-i",
-                str(video_path),
-                "-vf",
-                "select='eq(n,0)+gt(scene,0.35)'",
-                "-vsync",
-                "vfr",
-                "-frames:v",
-                str(max_slides),
-                "-q:v",
-                "3",
-                out_pattern,
-            ],
-            timeout=60,
-        )
+        except subprocess.TimeoutExpired:
+            return False, []
         if extract_proc.returncode == 0:
             frames = sorted(slides_dir.glob("slide_*.jpg"))
             if len(frames) >= 2:

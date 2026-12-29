@@ -39,7 +39,7 @@ Rules:
 
 {
   "title": "Short, descriptive, specific title (5-10 words)",
-  "domain": "Single primary lowercase domain slug (e.g. frontend, backend, ai-agents, engineering, prompting, devops, design, productivity, learning, career, marketing, finance, health, communication, cooking, gaming, lifestyle, general)",
+  "domain": "Single primary lowercase domain slug (e.g. frontend, backend, ai-agents, engineering, prompting, devops, design, science, craft, productivity, learning, career, marketing, finance, health, communication, cooking, gaming, lifestyle, general)",
   "tags": ["3 to 8 lowercase hyphenated tags"],
   "signal_score": 4,
   "tldr": "2-3 crisp sentences summarizing the core technique and why it matters.",
@@ -173,7 +173,18 @@ def parse_analyzer_payload(
 
 
 _TRANSIENT_HTTP_CODES = {429, 500, 503, 504}
-_TRANSIENT_ERR_MARKERS = ("503", "429", "unavailable", "resource_exhausted", "high demand", "deadline_exceeded")
+_TRANSIENT_ERR_MARKERS = (
+    "503",
+    "429",
+    "unavailable",
+    "resource_exhausted",
+    "high demand",
+    "deadline_exceeded",
+    "10054",
+    "connection reset",
+    "forcibly closed",
+    "remoteprotocolerror",
+)
 
 
 def _is_transient_gemini_error(exc: Exception) -> bool:

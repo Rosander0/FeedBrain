@@ -341,10 +341,13 @@ def iter_vault_notes(config: FeedBrainConfig) -> list[FeedNote]:
     return notes
 
 
-def rebuild_topic_moc(domain: str, config: FeedBrainConfig) -> Path:
+def rebuild_topic_moc(
+    domain: str, config: FeedBrainConfig, *, all_notes: list[FeedNote] | None = None
+) -> Path:
     """Generate/refresh an Obsidian Map of Content page under FeedBrain/Topics/."""
     config.topics_dir.mkdir(parents=True, exist_ok=True)
-    notes = [n for n in iter_vault_notes(config) if n.domain.lower() == domain.lower()]
+    source_notes = all_notes if all_notes is not None else iter_vault_notes(config)
+    notes = [n for n in source_notes if n.domain.lower() == domain.lower()]
     notes.sort(key=lambda n: (n.signal_score, n.watched_at), reverse=True)
 
     nice_name = domain_title(domain)

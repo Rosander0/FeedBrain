@@ -16,9 +16,27 @@ from feedbrain.core.fetcher import (
     _extract_creator_from_meta,
     _resolve_tool,
     choose_fetch_strategy,
+    compress_video,
     fetch_media,
 )
 from feedbrain.models import QueueItem
+
+
+def test_compress_video_skips_small_mp4_and_falls_back_on_timeout(tmp_path: Path) -> None:
+    small = tmp_path / "small.mp4"
+    small.write_bytes(b"0" * 1024)
+    dst = tmp_path / "out.mp4"
+
+    with patch("feedbrain.core.fetcher.has_ffmpeg", return_value=True):
+        with patch("feedbrain.core.fetcher._run_cmd") as run_mock:
+            assert compress_video(small, dst) == small
+            run_mock.assert_not_called()
+
+        with patch(
+            "feedbrain.core.fetcher._run_cmd",
+            side_effect=subprocess.TimeoutExpired(cmd=["ffmpeg"], timeout=120),
+        ):
+            assert compress_video(small, dst, skip_under_bytes=100) == small
 
 
 def test_cookie_args_supports_browser_and_cookies_file(tmp_path: Path) -> None:

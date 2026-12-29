@@ -18,10 +18,14 @@ def test_gemini_analyzer_retries_on_503_and_fails_fast_on_400() -> None:
         code = 503
 
     client = MagicMock()
-    client.models.generate_content.side_effect = [Fake503("503 UNAVAILABLE"), SimpleNamespace(text="ok")]
+    client.models.generate_content.side_effect = [
+        Fake503("503 UNAVAILABLE"),
+        ConnectionResetError("[WinError 10054] An existing connection was forcibly closed"),
+        SimpleNamespace(text="ok"),
+    ]
     resp = analyzer._generate_with_retry(client, ["hi"], None)
     assert resp.text == "ok"
-    assert client.models.generate_content.call_count == 2
+    assert client.models.generate_content.call_count == 3
 
     class Fake400(RuntimeError):
         code = 400

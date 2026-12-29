@@ -59,7 +59,13 @@ def build_fts_query(raw_query: str) -> str:
     tokens = _TOKEN_RE.findall(raw_query.strip())
     if not tokens:
         return ""
-    return " ".join(f'"{tok}"*' for tok in tokens)
+    parts: list[str] = []
+    for idx, tok in enumerate(tokens):
+        if tok == "OR" and parts and parts[-1] != "OR" and idx + 1 < len(tokens):
+            parts.append("OR")
+        else:
+            parts.append(f'"{tok}"*')
+    return " ".join(parts)
 
 
 class SearchIndex:
@@ -75,8 +81,7 @@ class SearchIndex:
         conn.executescript(_SCHEMA_SQL)
         return conn
 
-    def upsert_note(self, note: FeedNote) -> None:
-        """Insert or update a single FeedNote in the SQLite FTS5 index."""
+    def _upsert_in_conn(self, conn: sqlite3.Connection, note: FeedNote) -> None:
         when_text = "\n".join(note.when_to_use)
         playbook_text = "\n".join(note.playbook)
         code_text = "\n".join(
@@ -87,90 +92,94 @@ class SearchIndex:
         tags_text = " ".join(note.tags)
         collections_text = " ".join(note.collections)
 
+        conn.execute(
+            """
+            INSERT INTO items (
+                id, title, source, platform, media_type, creator, domain,
+                signal_score, watched_at, analyzer, note_path, tags_json,
+                collections_json, tldr, when_to_use_text, playbook_text,
+                code_text, tools_text, visual_notes_text, my_notes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                title=excluded.title,
+                source=excluded.source,
+                platform=excluded.platform,
+                media_type=excluded.media_type,
+                creator=excluded.creator,
+                domain=excluded.domain,
+                signal_score=excluded.signal_score,
+                watched_at=excluded.watched_at,
+                analyzer=excluded.analyzer,
+                note_path=excluded.note_path,
+                tags_json=excluded.tags_json,
+                collections_json=excluded.collections_json,
+                tldr=excluded.tldr,
+                when_to_use_text=excluded.when_to_use_text,
+                playbook_text=excluded.playbook_text,
+                code_text=excluded.code_text,
+                tools_text=excluded.tools_text,
+                visual_notes_text=excluded.visual_notes_text,
+                my_notes=excluded.my_notes
+            """,
+            (
+                note.id,
+                note.title,
+                note.source,
+                note.platform,
+                note.media_type,
+                note.creator,
+                note.domain,
+                note.signal_score,
+                note.watched_at,
+                note.analyzer,
+                note.note_path,
+                json.dumps(note.tags),
+                json.dumps(note.collections),
+                note.tldr,
+                when_text,
+                playbook_text,
+                code_text,
+                tools_text,
+                visual_text,
+                note.my_notes,
+            ),
+        )
+        conn.execute("DELETE FROM items_fts WHERE id = ?", (note.id,))
+        conn.execute(
+            """
+            INSERT INTO items_fts (
+                id, title, domain, tags, collections, tldr, when_to_use,
+                playbook, code, tools, visual_notes, my_notes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                note.id,
+                note.title,
+                note.domain,
+                tags_text,
+                collections_text,
+                note.tldr,
+                when_text,
+                playbook_text,
+                code_text,
+                tools_text,
+                visual_text,
+                note.my_notes,
+            ),
+        )
+
+    def upsert_note(self, note: FeedNote) -> None:
+        """Insert or update a single FeedNote in the SQLite FTS5 index."""
         with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO items (
-                    id, title, source, platform, media_type, creator, domain,
-                    signal_score, watched_at, analyzer, note_path, tags_json,
-                    collections_json, tldr, when_to_use_text, playbook_text,
-                    code_text, tools_text, visual_notes_text, my_notes
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    title=excluded.title,
-                    source=excluded.source,
-                    platform=excluded.platform,
-                    media_type=excluded.media_type,
-                    creator=excluded.creator,
-                    domain=excluded.domain,
-                    signal_score=excluded.signal_score,
-                    watched_at=excluded.watched_at,
-                    analyzer=excluded.analyzer,
-                    note_path=excluded.note_path,
-                    tags_json=excluded.tags_json,
-                    collections_json=excluded.collections_json,
-                    tldr=excluded.tldr,
-                    when_to_use_text=excluded.when_to_use_text,
-                    playbook_text=excluded.playbook_text,
-                    code_text=excluded.code_text,
-                    tools_text=excluded.tools_text,
-                    visual_notes_text=excluded.visual_notes_text,
-                    my_notes=excluded.my_notes
-                """,
-                (
-                    note.id,
-                    note.title,
-                    note.source,
-                    note.platform,
-                    note.media_type,
-                    note.creator,
-                    note.domain,
-                    note.signal_score,
-                    note.watched_at,
-                    note.analyzer,
-                    note.note_path,
-                    json.dumps(note.tags),
-                    json.dumps(note.collections),
-                    note.tldr,
-                    when_text,
-                    playbook_text,
-                    code_text,
-                    tools_text,
-                    visual_text,
-                    note.my_notes,
-                ),
-            )
-            conn.execute("DELETE FROM items_fts WHERE id = ?", (note.id,))
-            conn.execute(
-                """
-                INSERT INTO items_fts (
-                    id, title, domain, tags, collections, tldr, when_to_use,
-                    playbook, code, tools, visual_notes, my_notes
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    note.id,
-                    note.title,
-                    note.domain,
-                    tags_text,
-                    collections_text,
-                    note.tldr,
-                    when_text,
-                    playbook_text,
-                    code_text,
-                    tools_text,
-                    visual_text,
-                    note.my_notes,
-                ),
-            )
+            self._upsert_in_conn(conn, note)
 
     def rebuild(self, notes: list[FeedNote]) -> int:
-        """Rebuild the entire FTS5 database cleanly from canonical FeedNote objects."""
+        """Rebuild the entire FTS5 database cleanly in one transaction."""
         with self._connect() as conn:
             conn.execute("DELETE FROM items")
             conn.execute("DELETE FROM items_fts")
-        for note in notes:
-            self.upsert_note(note)
+            for note in notes:
+                self._upsert_in_conn(conn, note)
         return len(notes)
 
     def get_by_id(self, item_id: str) -> dict[str, Any] | None:

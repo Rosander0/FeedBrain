@@ -6,9 +6,16 @@ from pathlib import Path
 
 from feedbrain.config import init_vault
 from feedbrain.core.pipeline import reindex_vault
-from feedbrain.core.search import SearchIndex
+from feedbrain.core.search import SearchIndex, build_fts_query
 from feedbrain.core.vault import write_note
 from feedbrain.models import FeedNote
+
+
+def test_build_fts_query_preserves_boolean_or_safely() -> None:
+    assert build_fts_query("microscope OR pond") == '"microscope"* OR "pond"*'
+    assert build_fts_query("OR") == '"OR"*'
+    assert build_fts_query("microscope OR") == '"microscope"* "OR"*'
+    assert build_fts_query("a OR OR b") == '"a"* OR "OR"* "b"*'
 
 
 def test_fts5_search_filters_and_reindex(tmp_path: Path) -> None:

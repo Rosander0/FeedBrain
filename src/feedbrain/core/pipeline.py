@@ -188,6 +188,6 @@ def reindex_vault(config: FeedBrainConfig) -> dict[str, Any]:
     domains = sorted({note.domain for note in notes})
     if config.update_topic_mocs:
         for dom in domains:
-            rebuild_topic_moc(dom, config)
+            rebuild_topic_moc(dom, config, all_notes=notes)
 
     return {"indexed": count, "domains": domains}
