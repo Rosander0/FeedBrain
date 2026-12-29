@@ -9,12 +9,12 @@ import time
 from pathlib import Path
 from typing import Any, Protocol
 
-from feedbrain.config import FeedBrainConfig
-from feedbrain.core.ingest import merge_unique, normalize_tag
-from feedbrain.models import CodeSnippet, FeedNote, MediaBundle, today_iso
+from scrollvault.config import ScrollVaultConfig
+from scrollvault.core.ingest import merge_unique, normalize_tag
+from scrollvault.models import CodeSnippet, FeedNote, MediaBundle, today_iso
 
 EXTRACTION_PROMPT = """\
-You are FeedBrain, an expert knowledge distiller building an Obsidian knowledge base for both \
+You are ScrollVault, an expert knowledge distiller building an Obsidian knowledge base for both \
 the user and their AI agents to retrieve and apply high-signal techniques, workflows, UI patterns, \
 prompts, tools, playbooks, and curated references from saved short-form videos, reels, carousels, \
 and X/Twitter posts across tech and everyday domains.
@@ -129,7 +129,7 @@ def parse_analyzer_payload(
     extracted_tags = [
         normalize_tag(str(t)) for t in (data.get("tags") or []) if normalize_tag(str(t))
     ]
-    all_tags = merge_unique(["feedbrain", domain], [*bundle.tags, *extracted_tags])
+    all_tags = merge_unique(["scrollvault", domain], [*bundle.tags, *extracted_tags])
 
     snippets: list[CodeSnippet] = []
     for item in data.get("code_snippets") or []:
@@ -312,7 +312,7 @@ class StubAnalyzer:
             media_type=bundle.media_type,
             creator=bundle.creator,
             collections=list(bundle.collections),
-            tags=merge_unique(["feedbrain", "unprocessed"], bundle.tags),
+            tags=merge_unique(["scrollvault", "unprocessed"], bundle.tags),
             domain="general",
             signal_score=3,
             watched_at=today_iso(),
@@ -321,7 +321,7 @@ class StubAnalyzer:
             when_to_use=["Review manually or re-run with a multimodal analyzer."],
             playbook=[
                 f"Captured {bundle.media_type} from {bundle.platform} ({len(bundle.image_paths)} image(s)).",
-                "Re-analyze with `feedbrain add <url> --force` once an LLM API key is configured.",
+                "Re-analyze with `scrollvault add <url> --force` once an LLM API key is configured.",
             ],
             visual_notes=[
                 f"Video attached: {'yes' if bundle.video_path else 'no'}",
@@ -331,7 +331,7 @@ class StubAnalyzer:
         )
 
 
-def get_analyzer(config: FeedBrainConfig, *, override: str | None = None) -> Analyzer:
+def get_analyzer(config: ScrollVaultConfig, *, override: str | None = None) -> Analyzer:
     """Instantiate the configured Analyzer backend."""
     backend = (override or config.analyzer).strip().lower()
     if backend in {"gemini", "gemini-flash"}:

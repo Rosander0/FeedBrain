@@ -10,8 +10,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from feedbrain.config import FeedBrainConfig
-from feedbrain.models import MediaBundle, MediaType, QueueItem
+from scrollvault.config import ScrollVaultConfig
+from scrollvault.models import MediaBundle, MediaType, QueueItem
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".m4v"}
@@ -290,7 +290,7 @@ def _extract_creator_from_meta(meta: dict[str, Any]) -> str:
     return fallback
 
 
-def _fetch_local(item: QueueItem, work_dir: Path, config: FeedBrainConfig) -> MediaBundle:
+def _fetch_local(item: QueueItem, work_dir: Path, config: ScrollVaultConfig) -> MediaBundle:
     path = Path(item.source_url).expanduser().resolve()
     if not path.exists():
         raise MediaUnavailableError(f"Local path does not exist: {path}")
@@ -363,7 +363,7 @@ def _fetch_local(item: QueueItem, work_dir: Path, config: FeedBrainConfig) -> Me
     raise MediaUnavailableError(f"Unsupported local file format: {path.suffix}")
 
 
-def _cookie_args(cookies_source: str, config: FeedBrainConfig) -> list[str]:
+def _cookie_args(cookies_source: str, config: ScrollVaultConfig) -> list[str]:
     """Return yt-dlp/gallery-dl cookie CLI flags for a cookies.txt file or browser name."""
     spec = (cookies_source or config.cookies_from_browser).strip()
     if spec:
@@ -380,7 +380,7 @@ def _cookie_args(cookies_source: str, config: FeedBrainConfig) -> list[str]:
 def _fetch_with_gallery_dl(
     item: QueueItem,
     work_dir: Path,
-    config: FeedBrainConfig,
+    config: ScrollVaultConfig,
     *,
     cookies_browser: str = "",
 ) -> MediaBundle | None:
@@ -410,10 +410,10 @@ def _fetch_with_gallery_dl(
         if _is_auth_error(err):
             hint = (
                 "Chrome on Windows locks its Cookies DB while open — close Chrome, use Firefox, "
-                "or export Instagram cookies to .feedbrain/cookies.txt."
+                "or export Instagram cookies to .scrollvault/cookies.txt."
                 if "permission denied" in err.lower()
-                else "Pass --cookies <browser|cookies.txt>, place .feedbrain/cookies.txt, or set "
-                "cookies_from_browser in .feedbrain/config.toml."
+                else "Pass --cookies <browser|cookies.txt>, place .scrollvault/cookies.txt, or set "
+                "cookies_from_browser in .scrollvault/config.toml."
             )
             raise MediaFetchError(
                 f"Authentication required by {item.platform} ({err.splitlines()[-1]}). {hint}"
@@ -512,7 +512,7 @@ def _fetch_with_gallery_dl(
 def _fetch_with_yt_dlp(
     item: QueueItem,
     work_dir: Path,
-    config: FeedBrainConfig,
+    config: ScrollVaultConfig,
     *,
     cookies_browser: str = "",
 ) -> MediaBundle:
@@ -604,7 +604,7 @@ def _fetch_with_yt_dlp(
 
 def fetch_media(
     item: QueueItem,
-    config: FeedBrainConfig,
+    config: ScrollVaultConfig,
     *,
     cookies_browser: str = "",
 ) -> MediaBundle:
@@ -649,7 +649,7 @@ def fetch_media(
         raise
 
 
-def cleanup_cache(item_id: str, config: FeedBrainConfig) -> None:
+def cleanup_cache(item_id: str, config: ScrollVaultConfig) -> None:
     """Remove temporary downloaded media for an item after vault assets are copied."""
     work_dir = config.cache_dir / item_id
     if work_dir.exists():

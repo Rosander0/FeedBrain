@@ -1,16 +1,16 @@
 ---
-name: feedbrain
-description: Query and update the user's FeedBrain Obsidian knowledge base of saved Instagram Reels, carousels, and X/Twitter posts. Use before designing UI, choosing tools/workflows, or solving tasks where the user may have saved relevant techniques — or whenever the user shares a Reel/post URL to watch and apply.
+name: scrollvault
+description: Query and update the user's ScrollVault Obsidian knowledge base of saved Instagram Reels, carousels, and X/Twitter posts. Use before designing UI, choosing tools/workflows, or solving tasks where the user may have saved relevant techniques — or whenever the user shares a Reel/post URL to watch and apply.
 ---
 
-# FeedBrain Agent Skill
+# ScrollVault Agent Skill
 
-Use `feedbrain` to retrieve actionable playbooks, UI patterns, prompts, code snippets, and tools extracted from the user's saved Instagram Reels, photo carousels, and X/Twitter posts stored in their Obsidian vault.
+Use `scrollvault` to retrieve actionable playbooks, UI patterns, prompts, code snippets, and tools extracted from the user's saved Instagram Reels, photo carousels, and X/Twitter posts stored in their Obsidian vault.
 
 ## When to Activate
 
 1. **Before building or designing**: When the user asks for UI/animation polish, frontend patterns, AI agent workflows, prompting techniques, or tool recommendations that might match their curated saves.
-2. **When the user references a saved post**: Phrases like *"use that reel I saved about..."*, *"check my saved posts"*, or *"look in FeedBrain"*.
+2. **When the user references a saved post**: Phrases like *"use that reel I saved about..."*, *"check my saved posts"*, or *"look in ScrollVault"*.
 3. **When the user shares a new link**: If the user pastes an Instagram Reel (`/reel/`), Instagram Carousel (`/p/`), X/Twitter link, or local video/slide folder and asks you to watch/read and apply it.
 
 ## Token-Efficient Retrieval Workflow
@@ -19,13 +19,13 @@ Always search first and read only the most relevant 1–3 notes:
 
 1. **Search the index (fast, ~50ms, JSON output)**:
    ```bash
-   feedbrain search "<concise topic keywords>" --min-score 3 --limit 5 --json
+   scrollvault search "<concise topic keywords>" --min-score 3 --limit 5 --json
    ```
    Optional filters when helpful: `--domain <frontend|ai-agents|design|...>`, `--tag <tag>`, `--collection "<name>"`, `--media-type <reel|carousel|image|x_video|x_thread>`.
 
 2. **Inspect only the top 1–3 relevant matches**:
    ```bash
-   feedbrain show <item_id>
+   scrollvault show <item_id>
    ```
    Pay special attention to:
    - `## When an Agent Should Use This`
@@ -40,24 +40,24 @@ Always search first and read only the most relevant 1–3 notes:
 When the user pastes a URL or local clip/slides folder to learn from right now:
 
 ```bash
-feedbrain add "<url-or-path>" --tags "<optional,tags>" --json
+scrollvault add "<url-or-path>" --tags "<optional,tags>" --json
 ```
 
-Then read the newly created note with `feedbrain show <item_id>` and immediately apply its playbook to the task.
+Then read the newly created note with `scrollvault show <item_id>` and immediately apply its playbook to the task.
 
 ## Maintenance Commands (Only When Requested)
 
 - Import an Instagram Data Export JSON (`saved_collections.json` / `saved_posts.json`) or URL list:
   ```bash
-  feedbrain import "<path/to/saved_collections.json>" --collection "<Collection Name>" --dry-run
-  feedbrain import "<path/to/saved_collections.json>" --collection "<Collection Name>"
-  feedbrain sync --limit 10
+  scrollvault import "<path/to/saved_collections.json>" --collection "<Collection Name>" --dry-run
+  scrollvault import "<path/to/saved_collections.json>" --collection "<Collection Name>"
+  scrollvault sync --limit 10
   ```
 - Rebuild the local SQLite FTS5 index after manual edits in Obsidian:
   ```bash
-  feedbrain reindex
+  scrollvault reindex
   ```
 - Check vault & queue status:
   ```bash
-  feedbrain status
+  scrollvault status
   ```

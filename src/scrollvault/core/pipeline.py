@@ -7,28 +7,28 @@ import time
 from pathlib import Path
 from typing import Any
 
-from feedbrain.config import FeedBrainConfig
-from feedbrain.core.analyzer import Analyzer, get_analyzer
-from feedbrain.core.fetcher import (
+from scrollvault.config import ScrollVaultConfig
+from scrollvault.core.analyzer import Analyzer, get_analyzer
+from scrollvault.core.fetcher import (
     MediaFetchError,
     MediaUnavailableError,
     cleanup_cache,
     fetch_media,
 )
-from feedbrain.core.ingest import QueueStore
-from feedbrain.core.search import SearchIndex
-from feedbrain.core.vault import (
+from scrollvault.core.ingest import QueueStore
+from scrollvault.core.search import SearchIndex
+from scrollvault.core.vault import (
     copy_vault_assets,
     iter_vault_notes,
     rebuild_topic_moc,
     write_note,
 )
-from feedbrain.models import FeedNote, QueueItem
+from scrollvault.models import FeedNote, QueueItem
 
 
 def process_queue_item(
     item: QueueItem,
-    config: FeedBrainConfig,
+    config: ScrollVaultConfig,
     *,
     analyzer: Analyzer | None = None,
     cookies_browser: str = "",
@@ -77,7 +77,7 @@ def process_queue_item(
 
 def add_and_process(
     raw_source: str,
-    config: FeedBrainConfig,
+    config: ScrollVaultConfig,
     *,
     collections: list[str] | None = None,
     tags: list[str] | None = None,
@@ -124,7 +124,7 @@ def add_and_process(
 
 
 def sync_queue(
-    config: FeedBrainConfig,
+    config: ScrollVaultConfig,
     *,
     limit: int | None = None,
     delay_seconds: float = 2.0,
@@ -178,8 +178,8 @@ def sync_queue(
     }
 
 
-def reindex_vault(config: FeedBrainConfig) -> dict[str, Any]:
-    """Rebuild .feedbrain/index.db and Topic MOCs from canonical Obsidian Markdown files."""
+def reindex_vault(config: ScrollVaultConfig) -> dict[str, Any]:
+    """Rebuild .scrollvault/index.db and Topic MOCs from canonical Obsidian Markdown files."""
     config.ensure_dirs()
     notes = iter_vault_notes(config)
     index = SearchIndex(config.index_db_path)

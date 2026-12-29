@@ -7,8 +7,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from feedbrain.core.analyzer import GeminiAnalyzer, build_context_text, parse_analyzer_payload
-from feedbrain.models import MediaBundle
+from scrollvault.core.analyzer import GeminiAnalyzer, build_context_text, parse_analyzer_payload
+from scrollvault.models import MediaBundle
 
 
 def test_gemini_analyzer_retries_on_503_and_fails_fast_on_400() -> None:
@@ -72,7 +72,7 @@ def test_parse_analyzer_payload_strips_fences_and_clamps_score() -> None:
     assert note.id == "ig_XYZ789"
     assert note.domain == "frontend"
     assert note.signal_score == 5
-    assert "feedbrain" in note.tags
+    assert "scrollvault" in note.tags
     assert "scroll-animation" in note.tags
     assert len(note.code_snippets) == 1
     assert note.code_snippets[0].language == "css"

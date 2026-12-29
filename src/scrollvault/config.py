@@ -1,4 +1,4 @@
-"""Configuration and Obsidian vault path management for FeedBrain."""
+"""Configuration and Obsidian vault path management for ScrollVault."""
 
 from __future__ import annotations
 
@@ -9,16 +9,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-GLOBAL_CONFIG_DIR = Path.home() / ".config" / "feedbrain"
+GLOBAL_CONFIG_DIR = Path.home() / ".config" / "scrollvault"
 GLOBAL_CONFIG_FILE = GLOBAL_CONFIG_DIR / "config.toml"
-VAULT_META_DIRNAME = ".feedbrain"
+VAULT_META_DIRNAME = ".scrollvault"
 
 
 def _default_local_cache_base() -> Path:
     local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
     if local_app_data:
-        return Path(local_app_data) / "feedbrain"
-    return Path.home() / ".cache" / "feedbrain"
+        return Path(local_app_data) / "scrollvault"
+    return Path.home() / ".cache" / "scrollvault"
 
 
 def _escape_toml_string(value: str) -> str:
@@ -41,11 +41,11 @@ def _find_vault_upwards(start: Path) -> Path | None:
 
 
 @dataclass
-class FeedBrainConfig:
+class ScrollVaultConfig:
     """Resolved runtime configuration bound to an Obsidian vault."""
 
     vault_path: Path
-    root_folder: str = "FeedBrain"
+    root_folder: str = "ScrollVault"
     analyzer: str = "gemini"
     gemini_model: str = "gemini-3.5-flash-lite"
     max_video_height: int = 720
@@ -122,7 +122,7 @@ def resolve_vault_path(
     if explicit_vault:
         return Path(explicit_vault).expanduser().resolve()
 
-    env_vault = os.environ.get("FEEDBRAIN_VAULT_PATH", "").strip()
+    env_vault = os.environ.get("SCROLLVAULT_VAULT_PATH", "").strip()
     if env_vault:
         return Path(env_vault).expanduser().resolve()
 
@@ -135,47 +135,47 @@ def resolve_vault_path(
         return Path(str(global_cfg["vault_path"])).expanduser().resolve()
 
     raise FileNotFoundError(
-        "Could not locate a FeedBrain Obsidian vault. Run `feedbrain init --vault <path>` "
-        "or set the FEEDBRAIN_VAULT_PATH environment variable."
+        "Could not locate a ScrollVault Obsidian vault. Run `scrollvault init --vault <path>` "
+        "or set the SCROLLVAULT_VAULT_PATH environment variable."
     )
 
 
 def load_config(
     explicit_vault: str | Path | None = None,
     cwd: Path | None = None,
-) -> FeedBrainConfig:
-    """Load FeedBrainConfig by merging global config, vault config, and env vars."""
+) -> ScrollVaultConfig:
+    """Load ScrollVaultConfig by merging global config, vault config, and env vars."""
     vault_path = resolve_vault_path(explicit_vault=explicit_vault, cwd=cwd)
     global_cfg = _load_toml(GLOBAL_CONFIG_FILE)
     vault_cfg = _load_toml(vault_path / VAULT_META_DIRNAME / "config.toml")
 
     merged: dict[str, Any] = {**global_cfg, **vault_cfg}
 
-    return FeedBrainConfig(
+    return ScrollVaultConfig(
         vault_path=vault_path,
-        root_folder=os.environ.get("FEEDBRAIN_ROOT_FOLDER")
-        or str(merged.get("root_folder", "FeedBrain")),
-        analyzer=os.environ.get("FEEDBRAIN_ANALYZER")
+        root_folder=os.environ.get("SCROLLVAULT_ROOT_FOLDER")
+        or str(merged.get("root_folder", "ScrollVault")),
+        analyzer=os.environ.get("SCROLLVAULT_ANALYZER")
         or str(merged.get("analyzer", "gemini")),
-        gemini_model=os.environ.get("FEEDBRAIN_GEMINI_MODEL")
+        gemini_model=os.environ.get("SCROLLVAULT_GEMINI_MODEL")
         or str(merged.get("gemini_model", "gemini-3.5-flash-lite")),
         max_video_height=int(merged.get("max_video_height", 720)),
         keep_carousel_assets=bool(merged.get("keep_carousel_assets", True)),
         keep_thumbnails=bool(merged.get("keep_thumbnails", True)),
         update_topic_mocs=bool(merged.get("update_topic_mocs", True)),
-        cookies_from_browser=os.environ.get("FEEDBRAIN_COOKIES_BROWSER")
+        cookies_from_browser=os.environ.get("SCROLLVAULT_COOKIES_BROWSER")
         or str(merged.get("cookies_from_browser", "")),
-        local_state_dir=os.environ.get("FEEDBRAIN_LOCAL_STATE_DIR")
+        local_state_dir=os.environ.get("SCROLLVAULT_LOCAL_STATE_DIR")
         or str(merged.get("local_state_dir", "")),
     )
 
 
 def save_global_default_vault(vault_path: Path) -> None:
-    """Persist default vault_path to ~/.config/feedbrain/config.toml."""
+    """Persist default vault_path to ~/.config/scrollvault/config.toml."""
     GLOBAL_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     escaped = _escape_toml_string(str(vault_path.resolve()))
     GLOBAL_CONFIG_FILE.write_text(
-        f'# FeedBrain global defaults\nvault_path = "{escaped}"\n',
+        f'# ScrollVault global defaults\nvault_path = "{escaped}"\n',
         encoding="utf-8",
     )
 
@@ -183,14 +183,14 @@ def save_global_default_vault(vault_path: Path) -> None:
 def init_vault(
     vault_path: str | Path,
     *,
-    root_folder: str = "FeedBrain",
+    root_folder: str = "ScrollVault",
     analyzer: str = "gemini",
     gemini_model: str = "gemini-3.5-flash-lite",
     set_global_default: bool = True,
-) -> FeedBrainConfig:
-    """Initialize a FeedBrain directory layout inside an Obsidian vault."""
+) -> ScrollVaultConfig:
+    """Initialize a ScrollVault directory layout inside an Obsidian vault."""
     resolved = Path(vault_path).expanduser().resolve()
-    config = FeedBrainConfig(
+    config = ScrollVaultConfig(
         vault_path=resolved,
         root_folder=root_folder,
         analyzer=analyzer,
@@ -202,7 +202,7 @@ def init_vault(
         config.vault_config_path.write_text(
             "\n".join(
                 [
-                    "# FeedBrain vault configuration",
+                    "# ScrollVault vault configuration",
                     f'root_folder = "{_escape_toml_string(root_folder)}"',
                     f'analyzer = "{_escape_toml_string(analyzer)}"',
                     f'gemini_model = "{_escape_toml_string(gemini_model)}"',
@@ -221,7 +221,7 @@ def init_vault(
     gitignore = config.meta_dir / ".gitignore"
     if not gitignore.exists():
         gitignore.write_text(
-            "# Derived local index & transient media downloads (rebuild with `feedbrain reindex`)\n"
+            "# Derived local index & transient media downloads (rebuild with `scrollvault reindex`)\n"
             "index.db\n"
             "index.db-shm\n"
             "index.db-wal\n"

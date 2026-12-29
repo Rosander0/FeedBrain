@@ -1,4 +1,4 @@
-"""Canonical data models for FeedBrain."""
+"""Canonical data models for ScrollVault."""
 
 from __future__ import annotations
 

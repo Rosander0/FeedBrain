@@ -1,4 +1,4 @@
-"""Thin FeedBrain CLI with lazy imports for fast agent search startup (~40-60ms)."""
+"""Thin ScrollVault CLI with lazy imports for fast agent search startup (~40-60ms)."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from feedbrain import __version__
-from feedbrain.config import init_vault, load_config
+from scrollvault import __version__
+from scrollvault.config import init_vault, load_config
 
 
 def _split_csv_list(values: list[str] | None) -> list[str]:
@@ -44,7 +44,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
     if args.json:
         _emit_json(payload)
     else:
-        print(f"Initialized FeedBrain vault at: {config.vault_path}")
+        print(f"Initialized ScrollVault vault at: {config.vault_path}")
         print(f"  Obsidian notes: {config.items_dir}")
         print(f"  Assets folder:  {config.assets_dir}")
         print(f"  Topic MOCs:     {config.topics_dir}")
@@ -53,8 +53,8 @@ def _cmd_init(args: argparse.Namespace) -> int:
 
 
 def _cmd_add(args: argparse.Namespace) -> int:
-    from feedbrain.core.analyzer import get_analyzer
-    from feedbrain.core.pipeline import add_and_process
+    from scrollvault.core.analyzer import get_analyzer
+    from scrollvault.core.pipeline import add_and_process
 
     config = load_config(explicit_vault=args.vault)
     analyzer = get_analyzer(config, override=args.analyzer) if not args.queue_only else None
@@ -91,7 +91,7 @@ def _cmd_add(args: argparse.Namespace) -> int:
 
 
 def _cmd_import(args: argparse.Namespace) -> int:
-    from feedbrain.core.ingest import (
+    from scrollvault.core.ingest import (
         QueueStore,
         filter_records_by_collections,
         parse_import_file,
@@ -117,8 +117,8 @@ def _cmd_import(args: argparse.Namespace) -> int:
     )
 
     if args.sync and not args.dry_run and summary["added"] > 0:
-        from feedbrain.core.analyzer import get_analyzer
-        from feedbrain.core.pipeline import sync_queue
+        from scrollvault.core.analyzer import get_analyzer
+        from scrollvault.core.pipeline import sync_queue
 
         analyzer = get_analyzer(config, override=args.analyzer)
         summary["sync"] = sync_queue(
@@ -147,8 +147,8 @@ def _cmd_import(args: argparse.Namespace) -> int:
 
 
 def _cmd_sync(args: argparse.Namespace) -> int:
-    from feedbrain.core.analyzer import get_analyzer
-    from feedbrain.core.pipeline import sync_queue
+    from scrollvault.core.analyzer import get_analyzer
+    from scrollvault.core.pipeline import sync_queue
 
     config = load_config(explicit_vault=args.vault)
     analyzer = get_analyzer(config, override=args.analyzer)
@@ -178,7 +178,7 @@ def _cmd_sync(args: argparse.Namespace) -> int:
 
 def _cmd_search(args: argparse.Namespace) -> int:
     # Fast path: only stdlib sqlite3 + json
-    from feedbrain.core.search import SearchIndex
+    from scrollvault.core.search import SearchIndex
 
     config = load_config(explicit_vault=args.vault)
     index = SearchIndex(config.index_db_path)
@@ -212,7 +212,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
 
 def _cmd_show(args: argparse.Namespace) -> int:
     # Fast path: resolve note path via SQLite index first, then read Markdown directly
-    from feedbrain.core.search import SearchIndex
+    from scrollvault.core.search import SearchIndex
 
     config = load_config(explicit_vault=args.vault)
     index = SearchIndex(config.index_db_path)
@@ -225,7 +225,7 @@ def _cmd_show(args: argparse.Namespace) -> int:
             note_file = candidate
 
     if note_file is None:
-        from feedbrain.core.vault import find_existing_note_file
+        from scrollvault.core.vault import find_existing_note_file
 
         note_file = find_existing_note_file(args.id, config)
 
@@ -234,7 +234,7 @@ def _cmd_show(args: argparse.Namespace) -> int:
         return 1
 
     if args.json:
-        from feedbrain.core.vault import parse_note_file
+        from scrollvault.core.vault import parse_note_file
 
         note = parse_note_file(note_file, vault_path=config.vault_path)
         _emit_json(note.to_dict())
@@ -246,7 +246,7 @@ def _cmd_show(args: argparse.Namespace) -> int:
 def _cmd_list(args: argparse.Namespace) -> int:
     config = load_config(explicit_vault=args.vault)
     if args.status:
-        from feedbrain.core.ingest import QueueStore
+        from scrollvault.core.ingest import QueueStore
 
         queue = QueueStore(config.queue_path)
         status_filter = None if args.status == "all" else args.status
@@ -262,7 +262,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
             print(f"[{item.status:11}] {item.id} ({item.platform}) {item.source_url}{cols}")
         return 0
 
-    from feedbrain.core.search import SearchIndex
+    from scrollvault.core.search import SearchIndex
 
     index = SearchIndex(config.index_db_path)
     hits = index.search(
@@ -276,7 +276,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
         _emit_json([h.to_dict() for h in hits])
         return 0
     if not hits:
-        print("No indexed notes yet. Run `feedbrain add <url>` or `feedbrain reindex`.")
+        print("No indexed notes yet. Run `scrollvault add <url>` or `scrollvault reindex`.")
         return 0
     for hit in hits:
         print(
@@ -286,7 +286,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
 
 
 def _cmd_reindex(args: argparse.Namespace) -> int:
-    from feedbrain.core.pipeline import reindex_vault
+    from scrollvault.core.pipeline import reindex_vault
 
     config = load_config(explicit_vault=args.vault)
     result = reindex_vault(config)
@@ -300,8 +300,8 @@ def _cmd_reindex(args: argparse.Namespace) -> int:
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
-    from feedbrain.core.ingest import QueueStore
-    from feedbrain.core.search import SearchIndex
+    from scrollvault.core.ingest import QueueStore
+    from scrollvault.core.search import SearchIndex
 
     config = load_config(explicit_vault=args.vault)
     queue = QueueStore(config.queue_path)
@@ -322,7 +322,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
     if args.json:
         _emit_json(payload)
     else:
-        print(f"FeedBrain Vault: {config.vault_path}")
+        print(f"ScrollVault Vault: {config.vault_path}")
         print(f"Analyzer:        {config.analyzer} ({config.gemini_model})")
         print(f"Indexed Notes:   {payload['index']['total']}")
         print(
@@ -337,24 +337,24 @@ def _cmd_status(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="feedbrain",
+        prog="scrollvault",
         description="Obsidian-native knowledge base for saved Reels, carousels, and X/Twitter posts.",
     )
-    parser.add_argument("--version", action="version", version=f"feedbrain {__version__}")
+    parser.add_argument("--version", action="version", version=f"scrollvault {__version__}")
     parser.add_argument(
         "--vault",
-        help="Path to your Obsidian vault (overrides FEEDBRAIN_VAULT_PATH).",
+        help="Path to your Obsidian vault (overrides SCROLLVAULT_VAULT_PATH).",
     )
 
     sub = parser.add_subparsers(dest="command", required=True)
 
     # init
-    p_init = sub.add_parser("init", help="Initialize FeedBrain folders inside an Obsidian vault.")
+    p_init = sub.add_parser("init", help="Initialize ScrollVault folders inside an Obsidian vault.")
     p_init.add_argument("--vault", required=True, help="Path to your Obsidian vault directory.")
-    p_init.add_argument("--root-folder", default="FeedBrain", help="Vault folder name (default: FeedBrain).")
+    p_init.add_argument("--root-folder", default="ScrollVault", help="Vault folder name (default: ScrollVault).")
     p_init.add_argument("--analyzer", default="gemini", help="Default analyzer backend (default: gemini).")
     p_init.add_argument("--gemini-model", default="gemini-3.5-flash-lite", help="Gemini model name.")
-    p_init.add_argument("--no-global-default", action="store_true", help="Do not update ~/.config/feedbrain/config.toml.")
+    p_init.add_argument("--no-global-default", action="store_true", help="Do not update ~/.config/scrollvault/config.toml.")
     p_init.add_argument("--json", action="store_true", help="Output JSON.")
     p_init.set_defaults(func=_cmd_init)
 
@@ -386,7 +386,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_imp.set_defaults(func=_cmd_import)
 
     # sync
-    p_sync = sub.add_parser("sync", help="Process pending items in .feedbrain/queue.json.")
+    p_sync = sub.add_parser("sync", help="Process pending items in .scrollvault/queue.json.")
     p_sync.add_argument("--limit", type=int, help="Maximum items to process in this run.")
     p_sync.add_argument("--delay", type=float, default=2.0, help="Polite base delay (seconds) between downloads.")
     p_sync.add_argument("--retry-failed", action="store_true", help="Also retry previously failed items.")
@@ -396,7 +396,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.set_defaults(func=_cmd_sync)
 
     # search
-    p_search = sub.add_parser("search", help="Fast full-text search across your FeedBrain Obsidian notes.")
+    p_search = sub.add_parser("search", help="Fast full-text search across your ScrollVault Obsidian notes.")
     p_search.add_argument("query", nargs="?", default="", help="Search query (leave empty to browse by filters).")
     p_search.add_argument("--domain", help="Filter by primary domain (e.g. frontend, ai-agents).")
     p_search.add_argument("--tag", help="Filter by tag.")
@@ -409,7 +409,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.set_defaults(func=_cmd_search)
 
     # show
-    p_show = sub.add_parser("show", help="Print a specific FeedBrain note by ID.")
+    p_show = sub.add_parser("show", help="Print a specific ScrollVault note by ID.")
     p_show.add_argument("id", help="Canonical item ID (e.g. ig_C8xYz123).")
     p_show.add_argument("--json", action="store_true", help="Output structured JSON.")
     p_show.set_defaults(func=_cmd_show)
@@ -429,12 +429,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.set_defaults(func=_cmd_list)
 
     # reindex
-    p_reidx = sub.add_parser("reindex", help="Rebuild .feedbrain/index.db and Topic MOCs from Obsidian notes.")
+    p_reidx = sub.add_parser("reindex", help="Rebuild .scrollvault/index.db and Topic MOCs from Obsidian notes.")
     p_reidx.add_argument("--json", action="store_true", help="Output JSON.")
     p_reidx.set_defaults(func=_cmd_reindex)
 
     # status
-    p_stat = sub.add_parser("status", help="Show FeedBrain vault, queue, and index stats.")
+    p_stat = sub.add_parser("status", help="Show ScrollVault vault, queue, and index stats.")
     p_stat.add_argument("--json", action="store_true", help="Output JSON.")
     p_stat.set_defaults(func=_cmd_status)
 

@@ -9,9 +9,9 @@ from typing import Any
 
 import yaml
 
-from feedbrain.config import FeedBrainConfig
-from feedbrain.core.ingest import merge_unique
-from feedbrain.models import CodeSnippet, FeedNote, MediaBundle
+from scrollvault.config import ScrollVaultConfig
+from scrollvault.core.ingest import merge_unique
+from scrollvault.models import CodeSnippet, FeedNote, MediaBundle
 
 MY_NOTES_PLACEHOLDER = "<!-- User-editable section: automatically preserved if the note is ever re-analyzed -->"
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
@@ -35,8 +35,8 @@ def domain_title(domain: str) -> str:
     return " ".join(part.upper() if part in {"ai", "ui", "ux", "css", "cli", "sql", "api", "llm"} else part.capitalize() for part in domain.replace("_", "-").split("-"))
 
 
-def copy_vault_assets(bundle: MediaBundle, config: FeedBrainConfig) -> list[str]:
-    """Copy lightweight thumbnail and optional carousel slide images into FeedBrain/Assets/<id>/."""
+def copy_vault_assets(bundle: MediaBundle, config: ScrollVaultConfig) -> list[str]:
+    """Copy lightweight thumbnail and optional carousel slide images into ScrollVault/Assets/<id>/."""
     asset_rel_paths: list[str] = []
     dest_dir = config.assets_dir / bundle.item_id
     should_copy_slides = config.keep_carousel_assets and bundle.media_type in {
@@ -80,7 +80,7 @@ def copy_vault_assets(bundle: MediaBundle, config: FeedBrainConfig) -> list[str]
     return asset_rel_paths
 
 
-def find_existing_note_file(item_id: str, config: FeedBrainConfig) -> Path | None:
+def find_existing_note_file(item_id: str, config: ScrollVaultConfig) -> Path | None:
     """Locate an existing Obsidian note in Items/ by id prefix or frontmatter id."""
     if not config.items_dir.is_dir():
         return None
@@ -131,7 +131,7 @@ def _clean_my_notes(text: str) -> str:
 
 
 def parse_note_file(path: Path, *, vault_path: Path | None = None) -> FeedNote:
-    """Parse an Obsidian FeedBrain Markdown note back into a FeedNote."""
+    """Parse an Obsidian ScrollVault Markdown note back into a FeedNote."""
     raw = path.read_text(encoding="utf-8")
     match = _FRONTMATTER_RE.match(raw)
     meta: dict[str, Any] = {}
@@ -295,8 +295,8 @@ def render_note_markdown(note: FeedNote) -> str:
     return "\n".join(lines)
 
 
-def write_note(note: FeedNote, config: FeedBrainConfig) -> Path:
-    """Write or update a FeedNote inside FeedBrain/Items/, preserving user edits in ## My Notes."""
+def write_note(note: FeedNote, config: ScrollVaultConfig) -> Path:
+    """Write or update a FeedNote inside ScrollVault/Items/, preserving user edits in ## My Notes."""
     config.ensure_dirs()
     existing_path = find_existing_note_file(note.id, config)
 
@@ -328,8 +328,8 @@ def write_note(note: FeedNote, config: FeedBrainConfig) -> Path:
     return target_path
 
 
-def iter_vault_notes(config: FeedBrainConfig) -> list[FeedNote]:
-    """Parse all FeedBrain Markdown notes currently in FeedBrain/Items/."""
+def iter_vault_notes(config: ScrollVaultConfig) -> list[FeedNote]:
+    """Parse all ScrollVault Markdown notes currently in ScrollVault/Items/."""
     if not config.items_dir.is_dir():
         return []
     notes: list[FeedNote] = []
@@ -342,9 +342,9 @@ def iter_vault_notes(config: FeedBrainConfig) -> list[FeedNote]:
 
 
 def rebuild_topic_moc(
-    domain: str, config: FeedBrainConfig, *, all_notes: list[FeedNote] | None = None
+    domain: str, config: ScrollVaultConfig, *, all_notes: list[FeedNote] | None = None
 ) -> Path:
-    """Generate/refresh an Obsidian Map of Content page under FeedBrain/Topics/."""
+    """Generate/refresh an Obsidian Map of Content page under ScrollVault/Topics/."""
     config.topics_dir.mkdir(parents=True, exist_ok=True)
     source_notes = all_notes if all_notes is not None else iter_vault_notes(config)
     notes = [n for n in source_notes if n.domain.lower() == domain.lower()]
@@ -354,16 +354,16 @@ def rebuild_topic_moc(
     moc_path = config.topics_dir / f"{nice_name}.md"
     lines = [
         "---",
-        f"title: {nice_name} — FeedBrain Topic MOC",
+        f"title: {nice_name} — ScrollVault Topic MOC",
         f"domain: {domain}",
         "tags:",
-        "  - feedbrain-moc",
+        "  - scrollvault-moc",
         f"  - {domain}",
         "---",
         "",
         f"# {nice_name}",
         "",
-        f"Auto-generated topic index of `{domain}` notes saved in FeedBrain ({len(notes)} item(s)).",
+        f"Auto-generated topic index of `{domain}` notes saved in ScrollVault ({len(notes)} item(s)).",
         "",
     ]
     for item in notes:

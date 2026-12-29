@@ -9,8 +9,8 @@ from unittest.mock import patch
 
 import pytest
 
-from feedbrain.config import init_vault
-from feedbrain.core.fetcher import (
+from scrollvault.config import init_vault
+from scrollvault.core.fetcher import (
     MediaFetchError,
     _cookie_args,
     _extract_creator_from_meta,
@@ -19,7 +19,7 @@ from feedbrain.core.fetcher import (
     compress_video,
     fetch_media,
 )
-from feedbrain.models import QueueItem
+from scrollvault.models import QueueItem
 
 
 def test_compress_video_skips_small_mp4_and_falls_back_on_timeout(tmp_path: Path) -> None:
@@ -27,13 +27,13 @@ def test_compress_video_skips_small_mp4_and_falls_back_on_timeout(tmp_path: Path
     small.write_bytes(b"0" * 1024)
     dst = tmp_path / "out.mp4"
 
-    with patch("feedbrain.core.fetcher.has_ffmpeg", return_value=True):
-        with patch("feedbrain.core.fetcher._run_cmd") as run_mock:
+    with patch("scrollvault.core.fetcher.has_ffmpeg", return_value=True):
+        with patch("scrollvault.core.fetcher._run_cmd") as run_mock:
             assert compress_video(small, dst) == small
             run_mock.assert_not_called()
 
         with patch(
-            "feedbrain.core.fetcher._run_cmd",
+            "scrollvault.core.fetcher._run_cmd",
             side_effect=subprocess.TimeoutExpired(cmd=["ffmpeg"], timeout=120),
         ):
             assert compress_video(small, dst, skip_under_bytes=100) == small
@@ -76,7 +76,7 @@ def test_gallery_first_surfaces_auth_error_over_ytdlp_no_video(tmp_path: Path) -
         stdout="",
         stderr="ERROR: [Instagram] Dg31KsOxw4p: There is no video in this post",
     )
-    with patch("feedbrain.core.fetcher._run_cmd", side_effect=[gdl_401, yt_novid]):
+    with patch("scrollvault.core.fetcher._run_cmd", side_effect=[gdl_401, yt_novid]):
         with pytest.raises(MediaFetchError, match="--cookies"):
             fetch_media(item, config)
 
@@ -154,10 +154,10 @@ def test_fetch_local_slideshow_reel_detection(tmp_path: Path) -> None:
 
     item = QueueItem(id="local_vid", source_url=str(clip), platform="local")
     with (
-        patch("feedbrain.core.fetcher.get_video_duration", return_value=4.0),
-        patch("feedbrain.core.fetcher.compress_video", return_value=clip),
-        patch("feedbrain.core.fetcher.extract_thumbnail", return_value=slide1),
-        patch("feedbrain.core.fetcher.inspect_video_slides", return_value=(True, [slide1, slide2])),
+        patch("scrollvault.core.fetcher.get_video_duration", return_value=4.0),
+        patch("scrollvault.core.fetcher.compress_video", return_value=clip),
+        patch("scrollvault.core.fetcher.extract_thumbnail", return_value=slide1),
+        patch("scrollvault.core.fetcher.inspect_video_slides", return_value=(True, [slide1, slide2])),
     ):
         bundle = fetch_media(item, config)
         assert bundle.media_type == "slideshow_reel"

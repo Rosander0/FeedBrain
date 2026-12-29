@@ -3,7 +3,7 @@ requires = ["hatchling>=1.25.0"]
 build-backend = "hatchling.build"
 
 [project]
-name = "feedbrain"
+name = "scrollvault"
 version = "0.1.0"
 description = "Turn saved Instagram Reels, carousels, and X/Twitter posts into an Obsidian-native knowledge base for AI agents."
 readme = "README.md"
@@ -24,10 +24,10 @@ mcp = [
 ]
 
 [project.scripts]
-feedbrain = "feedbrain.interfaces.cli:main"
+scrollvault = "scrollvault.interfaces.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/feedbrain"]
+packages = ["src/scrollvault"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

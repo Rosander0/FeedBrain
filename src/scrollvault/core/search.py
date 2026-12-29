@@ -1,4 +1,4 @@
-"""Fast local SQLite FTS5 search index stored at .feedbrain/index.db (stdlib-only)."""
+"""Fast local SQLite FTS5 search index stored at .scrollvault/index.db (stdlib-only)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from feedbrain.models import FeedNote, SearchHit
+from scrollvault.models import FeedNote, SearchHit
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS items (

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from feedbrain.interfaces.cli import main
+from scrollvault.interfaces.cli import main
 
 
 def test_cli_end_to_end_local_carousel_and_search(tmp_path: Path, capsys) -> None:
@@ -16,7 +16,7 @@ def test_cli_end_to_end_local_carousel_and_search(tmp_path: Path, capsys) -> Non
     assert rc == 0
     init_out = json.loads(capsys.readouterr().out)
     assert Path(init_out["vault_path"]) == vault.resolve()
-    assert (vault / ".feedbrain" / ".gitignore").is_file()
+    assert (vault / ".scrollvault" / ".gitignore").is_file()
 
     # 2. add a local multi-slide carousel using built-in stub analyzer (no API key needed)
     carousel_dir = tmp_path / "prompt_engineering_slides"

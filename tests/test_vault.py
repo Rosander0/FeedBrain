@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from feedbrain.config import init_vault
-from feedbrain.core.vault import copy_vault_assets, parse_note_file, render_note_markdown, write_note
-from feedbrain.models import CodeSnippet, FeedNote, MediaBundle
+from scrollvault.config import init_vault
+from scrollvault.core.vault import copy_vault_assets, parse_note_file, render_note_markdown, write_note
+from scrollvault.models import CodeSnippet, FeedNote, MediaBundle
 
 
 def test_single_image_post_avoids_duplicate_slide_asset_and_embed(tmp_path: Path) -> None:
@@ -23,7 +23,7 @@ def test_single_image_post_avoids_duplicate_slide_asset_and_embed(tmp_path: Path
         thumbnail_path=img,
     )
     assets = copy_vault_assets(bundle, config)
-    assert assets == ["FeedBrain/Assets/ig_single/thumb.jpg"]
+    assert assets == ["ScrollVault/Assets/ig_single/thumb.jpg"]
 
     md = render_note_markdown(
         FeedNote(
@@ -32,7 +32,7 @@ def test_single_image_post_avoids_duplicate_slide_asset_and_embed(tmp_path: Path
             source=bundle.source_url,
             platform="instagram",
             media_type="image",
-            assets=["FeedBrain/Assets/ig_single/thumb.jpg", "FeedBrain/Assets/ig_single/slide-01.jpg"],
+            assets=["ScrollVault/Assets/ig_single/thumb.jpg", "ScrollVault/Assets/ig_single/slide-01.jpg"],
         )
     )
     assert md.count("![[") == 1
@@ -48,7 +48,7 @@ def test_write_and_parse_obsidian_note_roundtrip(tmp_path: Path) -> None:
         media_type="reel",
         creator="@exampledev",
         collections=["Frontend"],
-        tags=["feedbrain", "css", "micro-interactions"],
+        tags=["scrollvault", "css", "micro-interactions"],
         domain="frontend",
         signal_score=5,
         watched_at="2026-12-27",
@@ -65,7 +65,7 @@ def test_write_and_parse_obsidian_note_roundtrip(tmp_path: Path) -> None:
         ],
         tools_and_links=["[[Tailwind CSS]]"],
         visual_notes=["Smooth 180ms ease-out glow follows pointer."],
-        assets=["FeedBrain/Assets/ig_C8xYz123/thumb.jpg"],
+        assets=["ScrollVault/Assets/ig_C8xYz123/thumb.jpg"],
     )
 
     note_file = write_note(note, config)
@@ -88,7 +88,7 @@ def test_write_and_parse_obsidian_note_roundtrip(tmp_path: Path) -> None:
     assert len(parsed.code_snippets) == 1
     assert parsed.code_snippets[0].language == "css"
     assert "radial-gradient" in parsed.code_snippets[0].code
-    assert parsed.assets == ["FeedBrain/Assets/ig_C8xYz123/thumb.jpg"]
+    assert parsed.assets == ["ScrollVault/Assets/ig_C8xYz123/thumb.jpg"]
 
 
 def test_reanalysis_preserves_user_my_notes_and_custom_tags(tmp_path: Path) -> None:
@@ -100,7 +100,7 @@ def test_reanalysis_preserves_user_my_notes_and_custom_tags(tmp_path: Path) -> N
         platform="instagram",
         media_type="reel",
         domain="ai-agents",
-        tags=["feedbrain", "ai-agents"],
+        tags=["scrollvault", "ai-agents"],
         tldr="First pass summary.",
     )
     path_v1 = write_note(v1, config)
@@ -119,7 +119,7 @@ def test_reanalysis_preserves_user_my_notes_and_custom_tags(tmp_path: Path) -> N
         platform="instagram",
         media_type="reel",
         domain="ai-agents",
-        tags=["feedbrain", "ai-agents", "memory"],
+        tags=["scrollvault", "ai-agents", "memory"],
         tldr="Updated deeper summary.",
     )
     path_v2 = write_note(v2, config)

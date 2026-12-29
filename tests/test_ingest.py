@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from feedbrain.core.ingest import (
+from scrollvault.core.ingest import (
     QueueStore,
     canonicalize_source,
     filter_records_by_collections,

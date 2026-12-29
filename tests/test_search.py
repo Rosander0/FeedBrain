@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from feedbrain.config import init_vault
-from feedbrain.core.pipeline import reindex_vault
-from feedbrain.core.search import SearchIndex, build_fts_query
-from feedbrain.core.vault import write_note
-from feedbrain.models import FeedNote
+from scrollvault.config import init_vault
+from scrollvault.core.pipeline import reindex_vault
+from scrollvault.core.search import SearchIndex, build_fts_query
+from scrollvault.core.vault import write_note
+from scrollvault.models import FeedNote
 
 
 def test_build_fts_query_preserves_boolean_or_safely() -> None:
@@ -29,7 +29,7 @@ def test_fts5_search_filters_and_reindex(tmp_path: Path) -> None:
         media_type="reel",
         domain="frontend",
         signal_score=5,
-        tags=["feedbrain", "frontend", "css", "glassmorphism"],
+        tags=["scrollvault", "frontend", "css", "glassmorphism"],
         collections=["UI Polish"],
         tldr="Crisp translucent card borders with backdrop-filter and subtle noise.",
         when_to_use=["Building modern dark-mode dashboards"],
@@ -43,7 +43,7 @@ def test_fts5_search_filters_and_reindex(tmp_path: Path) -> None:
         media_type="reel",
         domain="general",
         signal_score=1,
-        tags=["feedbrain", "meme"],
+        tags=["scrollvault", "meme"],
         tldr="Cat walking on keyboard during CSS debugging.",
     )
     n3 = FeedNote(
@@ -54,7 +54,7 @@ def test_fts5_search_filters_and_reindex(tmp_path: Path) -> None:
         media_type="x_thread",
         domain="ai-agents",
         signal_score=4,
-        tags=["feedbrain", "ai-agents", "context"],
+        tags=["scrollvault", "ai-agents", "context"],
         collections=["Agent Craft"],
         tldr="Summarizes subagent transcripts before passing back to orchestrator.",
         my_notes="Apply this to our nightly research agent.",
@@ -98,7 +98,7 @@ def test_local_state_dir_keeps_index_and_cache_outside_cloud_vault(tmp_path: Pat
 
     assert config.index_db_path == local_state.resolve() / "index.db"
     assert config.cache_dir == local_state.resolve() / "cache"
-    assert config.queue_path == vault.resolve() / ".feedbrain" / "queue.json"
+    assert config.queue_path == vault.resolve() / ".scrollvault" / "queue.json"
 
     config.local_state_dir = "auto"
     assert vault.resolve() not in config.index_db_path.parents

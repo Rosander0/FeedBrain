@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from feedbrain.models import Platform, QueueItem, QueueStatus, utc_now_iso
+from scrollvault.models import Platform, QueueItem, QueueStatus, utc_now_iso
 
 _IG_PATH_RE = re.compile(r"^/(?:reels?|p|tv)/([A-Za-z0-9_-]+)", re.IGNORECASE)
 _X_STATUS_RE = re.compile(r"^/([A-Za-z0-9_]+)/status/(\d+)", re.IGNORECASE)
@@ -295,7 +295,7 @@ def filter_records_by_collections(
 
 
 class QueueStore:
-    """Atomic JSON-backed ingestion queue stored at .feedbrain/queue.json."""
+    """Atomic JSON-backed ingestion queue stored at .scrollvault/queue.json."""
 
     def __init__(self, queue_path: Path) -> None:
         self.queue_path = queue_path
