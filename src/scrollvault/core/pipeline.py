@@ -307,8 +307,8 @@ def link_related_notes(
     notes: list[FeedNote] | None = None,
     note_ids: set[str] | None = None,
     top_k: int = 3,
-    min_similarity: float = 0.60,
-    duplicate_threshold: float = 0.88,
+    min_similarity: float = 0.82,
+    duplicate_threshold: float = 0.93,
     embedding_model: str | None = None,
 ) -> dict[str, Any]:
     """Populate `## Related Saves` wikilinks from existing embeddings without touching unchanged notes."""
@@ -364,8 +364,8 @@ def reindex_vault(
     embed: bool = False,
     embedder: Any = None,
     link: bool = False,
-    min_similarity: float = 0.60,
-    duplicate_threshold: float = 0.88,
+    min_similarity: float = 0.82,
+    duplicate_threshold: float = 0.93,
 ) -> dict[str, Any]:
     """Rebuild .scrollvault/index.db and Topic MOCs from canonical Obsidian Markdown files."""
     config.ensure_dirs()

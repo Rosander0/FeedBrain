@@ -647,8 +647,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_reidx = sub.add_parser("reindex", help="Rebuild .scrollvault/index.db and Topic MOCs from Obsidian notes.")
     p_reidx.add_argument("--embed", action="store_true", help="Compute/sync semantic embeddings for notes.")
     p_reidx.add_argument("--link", action="store_true", help="Auto-populate ## Related Saves wikilinks & detect near-duplicates.")
-    p_reidx.add_argument("--min-similarity", type=float, default=0.60, help="Cosine threshold for ## Related Saves (default: 0.60).")
-    p_reidx.add_argument("--duplicate-threshold", type=float, default=0.88, help="Cosine threshold to flag near-duplicates (default: 0.88).")
+    p_reidx.add_argument("--min-similarity", type=float, default=0.82, help="Cosine threshold for ## Related Saves (default: 0.82).")
+    p_reidx.add_argument("--duplicate-threshold", type=float, default=0.93, help="Cosine threshold to flag near-duplicates (default: 0.93).")
     p_reidx.add_argument("--json", action="store_true", help="Output JSON.")
     p_reidx.set_defaults(func=_cmd_reindex)
 

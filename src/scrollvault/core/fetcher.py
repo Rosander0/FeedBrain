@@ -897,9 +897,10 @@ def _fetch_youtube(
         "--write-subs",
         "--write-auto-subs",
         "--sub-langs",
-        "en.*,en",
+        "en",
         "--sub-format",
         "vtt/srt/best",
+        "--ignore-errors",
         "-o",
         out_tpl,
     ]
@@ -1055,19 +1056,38 @@ def parse_reddit_json(payload: Any, *, source_url: str = "") -> dict[str, Any]:
 
 
 def _fetch_reddit(item: QueueItem, work_dir: Path, config: ScrollVaultConfig) -> MediaBundle:
-    """Fetch a Reddit post + top comments via Reddit's public JSON endpoint (stdlib-only)."""
-    json_url = item.source_url.rstrip("/") + ".json?limit=15&sort=top"
+    """Fetch a Reddit post + top comments via old.reddit.com's public JSON endpoint (stdlib-only)."""
+    parsed_url = urlparse(item.source_url)
+    path = parsed_url.path.rstrip("/")
+    json_url = f"https://old.reddit.com{path}.json?limit=15&sort=top&raw_json=1"
     req = urllib.request.Request(
         json_url,
-        headers={"User-Agent": _HTTP_UA, "Accept": "application/json"},
+        headers={
+            "User-Agent": "python:scrollvault:0.2.0 (by /u/scrollvault_cli)",
+            "Accept": "application/json",
+        },
     )
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
-            raw = json.loads(resp.read(4 * 1024 * 1024).decode("utf-8", errors="replace"))
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            body = resp.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
+            if "json" not in ctype and not body.lstrip().startswith(("[", "{")):
+                raise MediaFetchError(
+                    "Reddit blocked automated JSON access from this network (returned an HTML gate). "
+                    "Reddit restricts unauthenticated fetches on many IPs."
+                )
+            raw = json.loads(body)
     except urllib.error.HTTPError as exc:
         if exc.code in {404, 410}:
             raise MediaUnavailableError(f"Reddit post unavailable (HTTP {exc.code}).") from exc
+        if exc.code in {403, 429}:
+            raise MediaFetchError(
+                f"Reddit blocked automated access (HTTP {exc.code}). "
+                "Reddit restricts unauthenticated JSON fetches on many IPs."
+            ) from exc
         raise MediaFetchError(f"Reddit HTTP {exc.code} while fetching {json_url}") from exc
+    except MediaFetchError:
+        raise
     except Exception as exc:
         raise MediaFetchError(f"Failed to fetch Reddit post: {exc}") from exc
 

@@ -441,8 +441,8 @@ class SearchIndex:
         item_id: str,
         *,
         limit: int = 3,
-        min_similarity: float = 0.60,
-        duplicate_threshold: float = 0.88,
+        min_similarity: float = 0.82,
+        duplicate_threshold: float = 0.93,
         embedding_model: str | None = None,
     ) -> list[dict[str, Any]]:
         """Find top-K semantically similar notes from item_embeddings (zero API calls)."""

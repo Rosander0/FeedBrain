@@ -253,3 +253,34 @@ def test_mcp_server_tools_and_handlers(tmp_path: Path) -> None:
     stat = tool_status(vault=str(config.vault_path))
     assert stat["index"]["total"] == 1
     assert json.dumps(stat)  # JSON-serializable for MCP clients
+
+
+def test_reddit_html_gate_raises_clean_error(tmp_path: Path) -> None:
+    import io
+    from unittest.mock import patch
+    import pytest
+    from scrollvault.core.fetcher import MediaFetchError, _fetch_reddit
+
+    config = init_vault(tmp_path / "vault", set_global_default=False)
+    item = QueueItem(
+        id="rd_abc",
+        source_url="https://www.reddit.com/r/webdev/comments/abc/title/",
+        platform="reddit",
+    )
+
+    class _FakeResp:
+        headers = {"Content-Type": "text/html; charset=utf-8"}
+
+        def read(self, _n: int = -1) -> bytes:
+            return b"<!DOCTYPE html><html><title>Welcome to Reddit</title></html>"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    with patch("scrollvault.core.fetcher.urllib.request.urlopen", return_value=_FakeResp()):
+        with pytest.raises(MediaFetchError, match="Reddit blocked automated JSON access"):
+            _fetch_reddit(item, tmp_path / "work", config)
+
