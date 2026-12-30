@@ -17,7 +17,10 @@ from scrollvault.models import Platform, QueueItem, QueueStatus, utc_now_iso
 _IG_PATH_RE = re.compile(r"^/(?:reels?|p|tv)/([A-Za-z0-9_-]+)", re.IGNORECASE)
 _X_STATUS_RE = re.compile(r"^/([A-Za-z0-9_]+)/status/(\d+)", re.IGNORECASE)
 _YT_SHORTS_RE = re.compile(r"^/shorts/([A-Za-z0-9_-]{6,})", re.IGNORECASE)
+_YT_LIVE_RE = re.compile(r"^/live/([A-Za-z0-9_-]{6,})", re.IGNORECASE)
 _TIKTOK_RE = re.compile(r"^/@[^/]+/video/(\d+)", re.IGNORECASE)
+_REDDIT_POST_RE = re.compile(r"^/r/([^/]+)/comments/([A-Za-z0-9]+)", re.IGNORECASE)
+_REDDIT_SHORT_RE = re.compile(r"^/comments/([A-Za-z0-9]+)", re.IGNORECASE)
 
 
 def normalize_tag(value: str) -> str:
@@ -94,7 +97,7 @@ def canonicalize_source(raw_source: str) -> tuple[str, str, Platform]:
         digest = hashlib.sha256(candidate.encode("utf-8")).hexdigest()[:12]
         return f"x_{digest}", candidate, "x"
 
-    # YouTube Shorts / Watch
+    # YouTube Shorts / Live / Watch
     if host in {"youtube.com", "youtu.be"}:
         if host == "youtu.be" and path.lstrip("/"):
             vid = path.lstrip("/").split("/")[0]
@@ -103,10 +106,30 @@ def canonicalize_source(raw_source: str) -> tuple[str, str, Platform]:
         if shorts:
             vid = shorts.group(1)
             return f"yt_{vid}", f"https://www.youtube.com/shorts/{vid}", "youtube"
+        live = _YT_LIVE_RE.match(path)
+        if live:
+            vid = live.group(1)
+            return f"yt_{vid}", f"https://www.youtube.com/watch?v={vid}", "youtube"
         qs = parse_qs(parsed.query)
         if "v" in qs and qs["v"]:
             vid = qs["v"][0]
             return f"yt_{vid}", f"https://www.youtube.com/watch?v={vid}", "youtube"
+
+    # Reddit posts / threads
+    if host in {"reddit.com", "old.reddit.com", "new.reddit.com", "np.reddit.com", "redd.it"}:
+        if host == "redd.it" and path.lstrip("/"):
+            post_id = path.lstrip("/").split("/")[0]
+            return f"rd_{post_id}", f"https://www.reddit.com/comments/{post_id}/", "reddit"
+        match = _REDDIT_POST_RE.match(path)
+        if match:
+            sub, post_id = match.group(1), match.group(2)
+            return f"rd_{post_id}", f"https://www.reddit.com/r/{sub}/comments/{post_id}/", "reddit"
+        short = _REDDIT_SHORT_RE.match(path)
+        if short:
+            post_id = short.group(1)
+            return f"rd_{post_id}", f"https://www.reddit.com/comments/{post_id}/", "reddit"
+        digest = hashlib.sha256(candidate.encode("utf-8")).hexdigest()[:12]
+        return f"rd_{digest}", candidate, "reddit"
 
     # TikTok
     if host.endswith("tiktok.com"):

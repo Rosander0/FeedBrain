@@ -76,6 +76,10 @@ def process_queue_item(
         note_file = write_note(note, config)
         index.upsert_note(note)
         _maybe_embed_note(note, index, config, embedder=embedder)
+        try:
+            link_related_notes(config, index=index, notes=[note], note_ids={note.id})
+        except Exception:
+            pass
         rel_note = note_file.resolve().relative_to(config.vault_path.resolve()).as_posix()
         queue.update_status(
             item.id,
@@ -286,11 +290,82 @@ def pull_saved(
     return summary
 
 
+def format_related_links(matches: list[dict[str, Any]]) -> list[str]:
+    """Format semantic neighbors as Obsidian wikilink bullets with duplicate flags."""
+    lines: list[str] = []
+    for m in matches:
+        pct = round(float(m["similarity"]) * 100)
+        suffix = " — possible duplicate" if m.get("is_duplicate") else ""
+        lines.append(f"[[{m['stem']}|{m['title']}]] ({pct}% match{suffix})")
+    return lines
+
+
+def link_related_notes(
+    config: ScrollVaultConfig,
+    *,
+    index: SearchIndex | None = None,
+    notes: list[FeedNote] | None = None,
+    note_ids: set[str] | None = None,
+    top_k: int = 3,
+    min_similarity: float = 0.60,
+    duplicate_threshold: float = 0.88,
+    embedding_model: str | None = None,
+) -> dict[str, Any]:
+    """Populate `## Related Saves` wikilinks from existing embeddings without touching unchanged notes."""
+    idx = index or SearchIndex(config.index_db_path)
+    if not idx.has_embeddings(embedding_model):
+        return {"linked": 0, "duplicates": []}
+
+    target_notes = notes if notes is not None else iter_vault_notes(config)
+    updated = 0
+    seen_pairs: set[tuple[str, str]] = set()
+    duplicates: list[dict[str, Any]] = []
+
+    for note in target_notes:
+        if note_ids is not None and note.id not in note_ids:
+            continue
+        matches = idx.find_related(
+            note.id,
+            limit=top_k,
+            min_similarity=min_similarity,
+            duplicate_threshold=duplicate_threshold,
+            embedding_model=embedding_model,
+        )
+        for m in matches:
+            if m["is_duplicate"]:
+                pair = tuple(sorted((note.id, m["id"])))
+                if pair not in seen_pairs:
+                    seen_pairs.add(pair)
+                    duplicates.append(
+                        {
+                            "a": note.id,
+                            "b": m["id"],
+                            "similarity": m["similarity"],
+                            "titles": [note.title, m["title"]],
+                        }
+                    )
+
+        formatted = format_related_links(matches)
+        if formatted != note.related:
+            note.related = formatted
+            target = (config.vault_path / note.note_path) if note.note_path else None
+            if target is not None and target.is_file():
+                from scrollvault.core.vault import render_note_markdown
+
+                target.write_text(render_note_markdown(note), encoding="utf-8")
+                updated += 1
+
+    return {"linked": updated, "duplicates": duplicates}
+
+
 def reindex_vault(
     config: ScrollVaultConfig,
     *,
     embed: bool = False,
     embedder: Any = None,
+    link: bool = False,
+    min_similarity: float = 0.60,
+    duplicate_threshold: float = 0.88,
 ) -> dict[str, Any]:
     """Rebuild .scrollvault/index.db and Topic MOCs from canonical Obsidian Markdown files."""
     config.ensure_dirs()
@@ -324,10 +399,22 @@ def reindex_vault(
             except Exception:
                 embedding_errors += 1
 
+    link_result: dict[str, Any] = {"linked": 0, "duplicates": []}
+    if link:
+        link_result = link_related_notes(
+            config,
+            index=index,
+            notes=notes,
+            min_similarity=min_similarity,
+            duplicate_threshold=duplicate_threshold,
+        )
+
     return {
         "indexed": count,
         "domains": domains,
         "embedded_new": embedded_new,
         "embedded_skipped": embedded_skipped,
         "embedding_errors": embedding_errors,
+        "linked": link_result["linked"],
+        "duplicates": link_result["duplicates"],
     }

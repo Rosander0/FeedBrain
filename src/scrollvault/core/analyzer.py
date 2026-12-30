@@ -19,7 +19,7 @@ EXTRACTION_PROMPT = """\
 You are ScrollVault, an expert knowledge distiller building an Obsidian knowledge base for both \
 the user and their AI agents to retrieve and apply high-signal techniques, workflows, UI patterns, \
 prompts, tools, playbooks, and curated references from saved short-form videos, reels, carousels, \
-and X/Twitter posts across tech and everyday domains.
+X/Twitter posts, YouTube transcripts/chapters, Reddit threads, and web articles across tech and everyday domains.
 
 Analyze the attached media (video, slideshow frames, and/or ordered carousel images) together with \
 the post metadata/caption below.
@@ -248,6 +248,19 @@ class GeminiAnalyzer:
 
         return genai.Client(api_key=api_key)
 
+    def generate_text(self, prompt: str, *, system_prompt: str = "") -> str:
+        """Generate plain Markdown/text using the configured Gemini model."""
+        from google.genai import types  # Lazy import
+
+        client = self._get_client()
+        contents = [f"{system_prompt}\n\n{prompt}".strip()] if system_prompt else [prompt]
+        response = self._generate_with_retry(
+            client,
+            contents,
+            types.GenerateContentConfig(temperature=0.3),
+        )
+        return (response.text or "").strip()
+
     def analyze(self, bundle: MediaBundle) -> FeedNote:
         from google.genai import types  # Lazy import
 
@@ -335,6 +348,26 @@ class OpenAICompatibleAnalyzer:
         b64 = base64.b64encode(path.read_bytes()).decode("ascii")
         return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}
 
+    def generate_text(self, prompt: str, *, system_prompt: str = "") -> str:
+        """Generate plain Markdown/text via an OpenAI-compatible chat completions endpoint."""
+        import requests  # Lazy import
+
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        messages: list[dict[str, Any]] = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+        resp = requests.post(
+            f"{self.base_url}/chat/completions",
+            headers=headers,
+            json={"model": self.model, "temperature": 0.3, "messages": messages},
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        return str(resp.json()["choices"][0]["message"]["content"]).strip()
+
     def analyze(self, bundle: MediaBundle) -> FeedNote:
         import requests  # Lazy import
         from scrollvault.core.fetcher import extract_video_keyframes
@@ -393,6 +426,10 @@ class StubAnalyzer:
     """Offline/dry-run analyzer that produces a structured placeholder note without API calls."""
 
     name = "stub-offline"
+
+    def generate_text(self, prompt: str, *, system_prompt: str = "") -> str:
+        """Offline fallback text synthesis without API calls."""
+        return prompt.strip()
 
     def analyze(self, bundle: MediaBundle) -> FeedNote:
         title = bundle.title_hint or f"Saved {bundle.media_type} ({bundle.item_id})"

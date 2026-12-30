@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-Platform = Literal["instagram", "x", "youtube", "tiktok", "local", "web"]
+Platform = Literal["instagram", "x", "youtube", "tiktok", "reddit", "local", "web"]
 MediaType = Literal[
     "reel",
     "slideshow_reel",
@@ -15,6 +15,9 @@ MediaType = Literal[
     "image",
     "x_video",
     "x_thread",
+    "youtube_video",
+    "reddit_post",
+    "article",
     "video",
 ]
 QueueStatus = Literal["pending", "done", "failed", "unavailable"]
@@ -131,6 +134,7 @@ class FeedNote:
     tools_and_links: list[str] = field(default_factory=list)
     visual_notes: list[str] = field(default_factory=list)
     assets: list[str] = field(default_factory=list)
+    related: list[str] = field(default_factory=list)
     my_notes: str = ""
     note_path: str = ""
 

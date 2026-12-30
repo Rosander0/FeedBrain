@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import html as html_lib
 import json
 import re
 import shutil
 import subprocess
 import sys
+import urllib.error
+import urllib.request
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from scrollvault.config import ScrollVaultConfig
 from scrollvault.models import MediaBundle, MediaType, QueueItem
@@ -64,10 +68,16 @@ def _is_unavailable_error(stderr: str) -> bool:
 
 
 def choose_fetch_strategy(item: QueueItem) -> str:
-    """Route a QueueItem to the optimal fetcher: local, gallery_first, or video_first."""
+    """Route a QueueItem to the optimal fetcher: local, reddit, youtube, article, gallery_first, or video_first."""
     if item.platform == "local":
         return "local"
     url_lower = item.source_url.lower()
+    if item.platform == "reddit":
+        return "reddit"
+    if item.platform == "youtube" and "/shorts/" not in url_lower:
+        return "youtube"
+    if item.platform == "web":
+        return "article"
     if item.platform == "instagram" and "/p/" in url_lower:
         return "gallery_first"
     if item.platform == "x":
@@ -806,6 +816,467 @@ def _fetch_with_yt_dlp(
     )
 
 
+_HTTP_UA = "ScrollVault/0.2 (+https://github.com/Rosander0/ScrollVault)"
+_SUB_TIME_RE = re.compile(r"^\d{2}:\d{2}[:.,]\d{2,3}.*-->")
+_SUB_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _format_timestamp(seconds: float) -> str:
+    total = max(0, int(seconds))
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+def parse_subtitle_text(raw: str) -> str:
+    """Clean VTT/SRT subtitle text, stripping timestamps/tags and deduplicating rolling captions."""
+    lines: list[str] = []
+    for raw_line in raw.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith(("WEBVTT", "Kind:", "Language:", "NOTE", "STYLE")):
+            continue
+        if line.isdigit() or _SUB_TIME_RE.match(line):
+            continue
+        cleaned = html_lib.unescape(_SUB_TAG_RE.sub("", line))
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        if not cleaned:
+            continue
+        if lines:
+            prev = lines[-1]
+            if cleaned == prev or prev.endswith(cleaned):
+                continue
+            if cleaned.startswith(prev):
+                lines[-1] = cleaned
+                continue
+        lines.append(cleaned)
+    return "\n".join(lines)
+
+
+def _download_image_best_effort(url: str, dest: Path, *, timeout: int = 15) -> Path | None:
+    if not url or not url.lower().startswith(("http://", "https://")):
+        return None
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": _HTTP_UA})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            if not any(t in ctype for t in ("image/", "octet-stream")):
+                return None
+            data = resp.read(6 * 1024 * 1024)
+            if not data:
+                return None
+            ext = ".png" if "png" in ctype else (".webp" if "webp" in ctype else ".jpg")
+            out = dest.with_suffix(ext)
+            out.write_bytes(data)
+            return out
+    except Exception:
+        return None
+
+
+def _fetch_youtube(
+    item: QueueItem,
+    work_dir: Path,
+    config: ScrollVaultConfig,
+    *,
+    cookies_browser: str = "",
+) -> MediaBundle:
+    """Fetch YouTube video metadata, chapters, thumbnail, and transcript via yt-dlp (no huge MP4 download)."""
+    yt_dir = work_dir / "ytmeta"
+    yt_dir.mkdir(parents=True, exist_ok=True)
+    out_tpl = str(yt_dir / "media.%(ext)s")
+
+    cmd = [
+        _resolve_tool("yt-dlp"),
+        "--no-playlist",
+        "--skip-download",
+        "--write-info-json",
+        "--write-thumbnail",
+        "--convert-thumbnails",
+        "jpg",
+        "--write-subs",
+        "--write-auto-subs",
+        "--sub-langs",
+        "en.*,en",
+        "--sub-format",
+        "vtt/srt/best",
+        "-o",
+        out_tpl,
+    ]
+    cmd.extend(_cookie_args(cookies_browser, config))
+    cmd.append(item.source_url)
+
+    try:
+        proc = _run_cmd(cmd, timeout=90)
+    except FileNotFoundError as exc:
+        raise MediaFetchError("`yt-dlp` is not installed or not on PATH.") from exc
+
+    if proc.returncode != 0 and not list(yt_dir.glob("*.info.json")):
+        err = (proc.stderr or proc.stdout).strip()
+        if _is_unavailable_error(err):
+            raise MediaUnavailableError(err)
+        raise MediaFetchError(err or "yt-dlp failed to fetch YouTube metadata/transcript.")
+
+    files = sorted(p for p in yt_dir.iterdir() if p.is_file())
+    info_files = [p for p in files if p.name.endswith(".info.json")]
+    thumbs = [p for p in files if p.suffix.lower() in IMAGE_EXTENSIONS]
+    subs = [p for p in files if p.suffix.lower() in {".vtt", ".srt"}]
+
+    meta: dict[str, Any] = {}
+    if info_files:
+        try:
+            meta = json.loads(info_files[0].read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    duration = float(meta["duration"]) if meta.get("duration") else None
+    transcript = ""
+    if subs:
+        # Prefer shorter language suffix (manual en.vtt over auto if both exist) else longest text
+        parsed_subs = [parse_subtitle_text(p.read_text(encoding="utf-8", errors="ignore")) for p in subs]
+        transcript = max(parsed_subs, key=len, default="")
+
+    # Short clips without captions benefit from full multimodal video watching
+    if not transcript and duration is not None and duration <= 180:
+        return _fetch_with_yt_dlp(item, work_dir, config, cookies_browser=cookies_browser)
+
+    sections: list[str] = []
+    desc = str(meta.get("description") or "").strip()
+    if desc:
+        sections.append(f"Description:\n{desc[:2500]}")
+
+    chapters = meta.get("chapters") or []
+    if isinstance(chapters, list) and chapters:
+        chap_lines = [
+            f"- [{_format_timestamp(float(c.get('start_time', 0)))}] {str(c.get('title') or '').strip()}"
+            for c in chapters
+            if isinstance(c, dict) and c.get("title")
+        ]
+        if chap_lines:
+            sections.append("Chapters:\n" + "\n".join(chap_lines))
+
+    if transcript:
+        sections.append("Transcript:\n" + transcript[:24000])
+
+    caption = "\n\n".join(sections).strip()
+    outbound_links = extract_outbound_links(desc, [meta], source_url=item.source_url)
+    thumb = thumbs[0] if thumbs else None
+
+    return MediaBundle(
+        item_id=item.id,
+        source_url=item.source_url,
+        platform="youtube",
+        media_type="youtube_video",
+        creator=_extract_creator_from_meta(meta),
+        caption=caption,
+        title_hint=str(meta.get("title") or item.id).strip(),
+        duration_seconds=duration,
+        video_path=None,
+        image_paths=[thumb] if thumb else [],
+        thumbnail_path=thumb,
+        collections=list(item.collections),
+        tags=list(item.tags),
+        user_note=item.user_note,
+        outbound_links=outbound_links,
+        raw_metadata=meta,
+    )
+
+
+def parse_reddit_json(payload: Any, *, source_url: str = "") -> dict[str, Any]:
+    """Parse Reddit's public post `.json` payload into structured title, body, top comments, and links."""
+    if not isinstance(payload, list) or not payload:
+        raise MediaFetchError("Unexpected Reddit JSON response format.")
+
+    post_children = (payload[0].get("data") or {}).get("children") or []
+    if not post_children or not isinstance(post_children[0], dict):
+        raise MediaUnavailableError("Reddit post not found or unavailable.")
+    post = post_children[0].get("data") or {}
+
+    title = html_lib.unescape(str(post.get("title") or "").strip())
+    subreddit = str(post.get("subreddit_name_prefixed") or "").strip()
+    author = str(post.get("author") or "").strip()
+    creator = f"u/{author}" if author and author != "[deleted]" else subreddit
+    selftext = html_lib.unescape(str(post.get("selftext") or "").strip())
+    score = post.get("score")
+
+    parts: list[str] = []
+    header = " | ".join(p for p in [subreddit, f"by {creator}" if creator else "", f"score={score}" if score is not None else ""] if p)
+    if header:
+        parts.append(header)
+    if title:
+        parts.append(f"Title: {title}")
+    if selftext:
+        parts.append(f"Post Body:\n{selftext[:8000]}")
+
+    comments: list[str] = []
+    if len(payload) > 1 and isinstance(payload[1], dict):
+        for child in ((payload[1].get("data") or {}).get("children") or []):
+            if not isinstance(child, dict) or child.get("kind") != "t1":
+                continue
+            cdata = child.get("data") or {}
+            cauthor = str(cdata.get("author") or "").strip()
+            cbody = html_lib.unescape(str(cdata.get("body") or "").strip())
+            if not cbody or cbody in {"[deleted]", "[removed]"} or cauthor.lower() == "automoderator":
+                continue
+            cscore = cdata.get("score", 0)
+            comments.append(f"- u/{cauthor} ({cscore} pts): {cbody[:900]}")
+            if len(comments) >= 8:
+                break
+    if comments:
+        parts.append("Top Comments:\n" + "\n".join(comments))
+
+    combined = "\n\n".join(parts).strip()
+    extra_urls: list[str] = []
+    dest_url = str(post.get("url_overridden_by_dest") or "").strip()
+    if dest_url and "reddit.com" not in dest_url.lower():
+        extra_urls.append(dest_url)
+    outbound = extract_outbound_links(
+        combined, [{"urls": extra_urls}], source_url=source_url
+    )
+
+    image_url = ""
+    if dest_url and any(dest_url.lower().endswith(ext) for ext in (".jpg", ".jpeg", ".png", ".webp")):
+        image_url = dest_url
+    elif isinstance(post.get("preview"), dict):
+        imgs = post["preview"].get("images") or []
+        if imgs and isinstance(imgs[0], dict):
+            src_img = (imgs[0].get("source") or {}).get("url")
+            if isinstance(src_img, str) and src_img:
+                image_url = html_lib.unescape(src_img)
+
+    return {
+        "title": title,
+        "creator": creator,
+        "caption": combined,
+        "outbound_links": outbound,
+        "image_url": image_url,
+        "subreddit": subreddit,
+    }
+
+
+def _fetch_reddit(item: QueueItem, work_dir: Path, config: ScrollVaultConfig) -> MediaBundle:
+    """Fetch a Reddit post + top comments via Reddit's public JSON endpoint (stdlib-only)."""
+    json_url = item.source_url.rstrip("/") + ".json?limit=15&sort=top"
+    req = urllib.request.Request(
+        json_url,
+        headers={"User-Agent": _HTTP_UA, "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw = json.loads(resp.read(4 * 1024 * 1024).decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as exc:
+        if exc.code in {404, 410}:
+            raise MediaUnavailableError(f"Reddit post unavailable (HTTP {exc.code}).") from exc
+        raise MediaFetchError(f"Reddit HTTP {exc.code} while fetching {json_url}") from exc
+    except Exception as exc:
+        raise MediaFetchError(f"Failed to fetch Reddit post: {exc}") from exc
+
+    parsed = parse_reddit_json(raw, source_url=item.source_url)
+    thumb = _download_image_best_effort(parsed["image_url"], work_dir / "thumb.jpg")
+
+    return MediaBundle(
+        item_id=item.id,
+        source_url=item.source_url,
+        platform="reddit",
+        media_type="reddit_post",
+        creator=parsed["creator"],
+        caption=parsed["caption"],
+        title_hint=parsed["title"] or item.id,
+        image_paths=[thumb] if thumb else [],
+        thumbnail_path=thumb,
+        collections=list(item.collections),
+        tags=list(item.tags),
+        user_note=item.user_note,
+        outbound_links=parsed["outbound_links"],
+        raw_metadata={"subreddit": parsed["subreddit"]},
+    )
+
+
+class _ArticleHTMLParser(HTMLParser):
+    """Minimal stdlib HTML article extractor preserving headings, lists, and code blocks."""
+
+    _SKIP_TAGS = {"script", "style", "noscript", "svg", "nav", "footer", "aside", "form", "iframe"}
+    _BLOCK_TAGS = {"p", "div", "section", "article", "main", "li", "h1", "h2", "h3", "h4", "pre", "blockquote", "tr", "br"}
+
+    def __init__(self, base_url: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.base_url = base_url
+        self.title = ""
+        self.og_title = ""
+        self.description = ""
+        self.author = ""
+        self.og_image = ""
+        self.links: list[str] = []
+        self._in_title = False
+        self._skip_depth = 0
+        self._main_depth = 0
+        self._in_pre = False
+        self._all_chunks: list[str] = []
+        self._main_chunks: list[str] = []
+
+    def _emit(self, text: str) -> None:
+        self._all_chunks.append(text)
+        if self._main_depth > 0:
+            self._main_chunks.append(text)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        amap = {k.lower(): (v or "") for k, v in attrs}
+        if t == "title":
+            self._in_title = True
+            return
+        if t == "meta":
+            name = (amap.get("name") or amap.get("property") or "").lower()
+            content = amap.get("content", "").strip()
+            if content:
+                if name == "og:title" and not self.og_title:
+                    self.og_title = content
+                elif name in {"description", "og:description"} and not self.description:
+                    self.description = content
+                elif name in {"author", "article:author"} and not self.author:
+                    self.author = content
+                elif name == "og:image" and not self.og_image:
+                    self.og_image = urljoin(self.base_url, content)
+            return
+        if t in self._SKIP_TAGS:
+            self._skip_depth += 1
+            return
+        if self._skip_depth > 0:
+            return
+        if t in {"article", "main"}:
+            self._main_depth += 1
+        if t == "a" and amap.get("href"):
+            href = urljoin(self.base_url, amap["href"].strip())
+            if href.lower().startswith(("http://", "https://")):
+                self.links.append(href)
+        if t in {"h1", "h2", "h3", "h4"}:
+            self._emit(f"\n{'#' * int(t[1])} ")
+        elif t == "li":
+            self._emit("\n- ")
+        elif t == "pre":
+            self._in_pre = True
+            self._emit("\n```\n")
+        elif t in self._BLOCK_TAGS:
+            self._emit("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t == "title":
+            self._in_title = False
+            return
+        if t in self._SKIP_TAGS and self._skip_depth > 0:
+            self._skip_depth -= 1
+            return
+        if self._skip_depth > 0:
+            return
+        if t == "pre" and self._in_pre:
+            self._in_pre = False
+            self._emit("\n```\n")
+        elif t in self._BLOCK_TAGS:
+            self._emit("\n")
+        if t in {"article", "main"} and self._main_depth > 0:
+            self._main_depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self.title += data
+            return
+        if self._skip_depth > 0:
+            return
+        text = data if self._in_pre else re.sub(r"\s+", " ", data)
+        if text.strip() or (self._in_pre and text):
+            self._emit(text)
+
+
+def extract_html_article(raw_html: str, *, base_url: str = "") -> dict[str, Any]:
+    """Extract clean article text, title, author, og:image, and outbound links from HTML."""
+    parser = _ArticleHTMLParser(base_url)
+    parser.feed(raw_html)
+    parser.close()
+
+    main_text = "".join(parser._main_chunks).strip()
+    full_text = "".join(parser._all_chunks).strip()
+    chosen = main_text if len(main_text) >= 200 else full_text
+    cleaned = re.sub(r"\n{3,}", "\n\n", chosen).strip()
+
+    title = (parser.og_title or parser.title).strip()
+    parts: list[str] = []
+    if parser.description:
+        parts.append(f"Summary: {parser.description}")
+    if cleaned:
+        parts.append(cleaned[:24000])
+
+    outbound = extract_outbound_links(
+        cleaned, [{"urls": parser.links[:40]}], source_url=base_url
+    )
+    return {
+        "title": title,
+        "author": parser.author.strip(),
+        "caption": "\n\n".join(parts).strip(),
+        "og_image": parser.og_image,
+        "outbound_links": outbound[:20],
+    }
+
+
+def _fetch_web_article(item: QueueItem, work_dir: Path, config: ScrollVaultConfig) -> MediaBundle | None:
+    """Fetch and parse a web article or Markdown document using stdlib urllib + HTMLParser."""
+    req = urllib.request.Request(
+        item.source_url,
+        headers={"User-Agent": _HTTP_UA, "Accept": "text/html,text/markdown,text/plain;q=0.9,*/*;q=0.5"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            if not any(t in ctype for t in ("text/html", "application/xhtml", "text/plain", "text/markdown")):
+                return None
+            raw_bytes = resp.read(4 * 1024 * 1024)
+            charset = resp.headers.get_content_charset() or "utf-8"
+            raw_text = raw_bytes.decode(charset, errors="replace")
+    except urllib.error.HTTPError as exc:
+        if exc.code in {404, 410}:
+            raise MediaUnavailableError(f"Page unavailable (HTTP {exc.code}): {item.source_url}") from exc
+        raise MediaFetchError(f"HTTP {exc.code} fetching {item.source_url}") from exc
+    except Exception as exc:
+        raise MediaFetchError(f"Failed to fetch {item.source_url}: {exc}") from exc
+
+    if "text/plain" in ctype or "text/markdown" in ctype:
+        first_line = next((ln.lstrip("# ").strip() for ln in raw_text.splitlines() if ln.strip()), item.id)
+        return MediaBundle(
+            item_id=item.id,
+            source_url=item.source_url,
+            platform="web",
+            media_type="article",
+            caption=raw_text[:24000].strip(),
+            title_hint=first_line[:100],
+            collections=list(item.collections),
+            tags=list(item.tags),
+            user_note=item.user_note,
+            outbound_links=extract_outbound_links(raw_text[:24000], source_url=item.source_url)[:20],
+        )
+
+    parsed = extract_html_article(raw_text, base_url=item.source_url)
+    if not parsed["caption"]:
+        return None
+    thumb = _download_image_best_effort(parsed["og_image"], work_dir / "thumb.jpg")
+    host = urlparse(item.source_url).netloc.removeprefix("www.")
+
+    return MediaBundle(
+        item_id=item.id,
+        source_url=item.source_url,
+        platform="web",
+        media_type="article",
+        creator=parsed["author"] or host,
+        caption=parsed["caption"],
+        title_hint=parsed["title"] or host or item.id,
+        image_paths=[thumb] if thumb else [],
+        thumbnail_path=thumb,
+        collections=list(item.collections),
+        tags=list(item.tags),
+        user_note=item.user_note,
+        outbound_links=parsed["outbound_links"],
+    )
+
+
 def fetch_media(
     item: QueueItem,
     config: ScrollVaultConfig,
@@ -822,6 +1293,18 @@ def fetch_media(
 
     if strategy == "local":
         return _fetch_local(item, work_dir, config)
+
+    if strategy == "youtube":
+        return _fetch_youtube(item, work_dir, config, cookies_browser=cookies_browser)
+
+    if strategy == "reddit":
+        return _fetch_reddit(item, work_dir, config)
+
+    if strategy == "article":
+        bundle = _fetch_web_article(item, work_dir, config)
+        if bundle is not None:
+            return bundle
+        return _fetch_with_yt_dlp(item, work_dir, config, cookies_browser=cookies_browser)
 
     if strategy == "gallery_first":
         gdl_error: MediaFetchError | None = None

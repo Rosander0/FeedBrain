@@ -329,7 +329,13 @@ def _cmd_reindex(args: argparse.Namespace) -> int:
     from scrollvault.core.pipeline import reindex_vault
 
     config = load_config(explicit_vault=args.vault)
-    result = reindex_vault(config, embed=args.embed)
+    result = reindex_vault(
+        config,
+        embed=args.embed,
+        link=args.link,
+        min_similarity=args.min_similarity,
+        duplicate_threshold=args.duplicate_threshold,
+    )
     if args.json:
         _emit_json(result)
     else:
@@ -339,7 +345,53 @@ def _cmd_reindex(args: argparse.Namespace) -> int:
                 f" Embeddings: +{result['embedded_new']} new, "
                 f"{result['embedded_skipped']} cached, {result['embedding_errors']} failed."
             )
+        if args.link:
+            msg += (
+                f" Linked: {result['linked']} updated, "
+                f"{len(result['duplicates'])} possible duplicate pair(s)."
+            )
         print(msg)
+        for dup in result.get("duplicates") or []:
+            pct = round(float(dup["similarity"]) * 100)
+            print(f"  ! Possible duplicate ({pct}%): {dup['a']} <-> {dup['b']} ({dup['titles'][0]} / {dup['titles'][1]})")
+    return 0
+
+
+def _cmd_distill(args: argparse.Namespace) -> int:
+    from scrollvault.core.analyzer import get_analyzer
+    from scrollvault.core.distill import distill_notes
+
+    config = load_config(explicit_vault=args.vault)
+    analyzer = get_analyzer(config, override=args.analyzer)
+    result = distill_notes(
+        config,
+        domain=args.domain,
+        collection=args.collection,
+        tag=args.tag,
+        query=args.query or "",
+        min_score=args.min_score,
+        limit=args.limit,
+        fmt=args.format,
+        output_path=args.output,
+        write_file=not args.stdout or bool(args.output),
+        analyzer=analyzer,
+    )
+    if args.json:
+        _emit_json(result)
+    elif args.stdout:
+        print(result["content"], end="")
+    else:
+        print(
+            f"Distilled {result['source_count']} note(s) into {result['format']} "
+            f"({result['topic']}) -> {result['output_path']}"
+        )
+    return 0
+
+
+def _cmd_mcp(args: argparse.Namespace) -> int:
+    from scrollvault.interfaces.mcp_server import run_mcp_server
+
+    run_mcp_server(vault=args.vault, transport=args.transport)
     return 0
 
 
@@ -594,8 +646,41 @@ def build_parser() -> argparse.ArgumentParser:
     # reindex
     p_reidx = sub.add_parser("reindex", help="Rebuild .scrollvault/index.db and Topic MOCs from Obsidian notes.")
     p_reidx.add_argument("--embed", action="store_true", help="Compute/sync semantic embeddings for notes.")
+    p_reidx.add_argument("--link", action="store_true", help="Auto-populate ## Related Saves wikilinks & detect near-duplicates.")
+    p_reidx.add_argument("--min-similarity", type=float, default=0.60, help="Cosine threshold for ## Related Saves (default: 0.60).")
+    p_reidx.add_argument("--duplicate-threshold", type=float, default=0.88, help="Cosine threshold to flag near-duplicates (default: 0.88).")
     p_reidx.add_argument("--json", action="store_true", help="Output JSON.")
     p_reidx.set_defaults(func=_cmd_reindex)
+
+    # distill
+    p_distill = sub.add_parser("distill", help="Synthesize related notes into a master playbook, Agent Skill, or rules file.")
+    p_distill.add_argument("--domain", help="Filter source notes by domain (e.g. frontend, health).")
+    p_distill.add_argument("--collection", help="Filter source notes by saved collection (e.g. gym).")
+    p_distill.add_argument("--tag", help="Filter source notes by tag.")
+    p_distill.add_argument("--query", default="", help="Optional FTS5 query to narrow source notes.")
+    p_distill.add_argument("--min-score", type=int, default=3, help="Minimum signal score 1-5 (default: 3).")
+    p_distill.add_argument("--limit", type=int, default=25, help="Maximum source notes to synthesize (default: 25).")
+    p_distill.add_argument(
+        "--format",
+        choices=["playbook", "skill", "rules"],
+        default="playbook",
+        help="Output format: playbook (Obsidian note), skill (SKILL.md), or rules (AGENTS.md/.cursorrules).",
+    )
+    p_distill.add_argument("--output", help="Custom output file path (defaults to ScrollVault/Topics/...).")
+    p_distill.add_argument("--stdout", action="store_true", help="Print distilled Markdown to stdout instead of writing a file.")
+    p_distill.add_argument("--analyzer", help="Override analyzer backend (gemini, openai, ollama, stub).")
+    p_distill.add_argument("--json", action="store_true", help="Output JSON.")
+    p_distill.set_defaults(func=_cmd_distill)
+
+    # mcp
+    p_mcp = sub.add_parser("mcp", help="Run the ScrollVault FastMCP server (requires `uv sync --extra mcp`).")
+    p_mcp.add_argument(
+        "--transport",
+        choices=["stdio", "sse", "streamable-http"],
+        default="stdio",
+        help="MCP transport protocol (default: stdio).",
+    )
+    p_mcp.set_defaults(func=_cmd_mcp)
 
     # inbox
     p_inbox = sub.add_parser("inbox", help="Drain or watch ScrollVault/inbox.txt for pasted URLs.")

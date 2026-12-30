@@ -186,6 +186,7 @@ def parse_note_file(path: Path, *, vault_path: Path | None = None) -> FeedNote:
         tools_and_links=_parse_bullets(sections.get("Tools, Libraries & Links Mentioned", "")),
         visual_notes=_parse_bullets(sections.get("Visual & Design Notes", "")),
         assets=assets,
+        related=_parse_bullets(sections.get("Related Saves", "")),
         my_notes=_clean_my_notes(sections.get("My Notes", "")),
         note_path=rel_path,
     )
@@ -286,6 +287,12 @@ def render_note_markdown(note: FeedNote) -> str:
                 lines.append(f"![[{slide}|400]]")
         lines.append("")
 
+    if note.related:
+        lines.append("## Related Saves")
+        for rel in note.related:
+            lines.append(f"- {rel}")
+        lines.append("")
+
     lines.append("## My Notes")
     lines.append(MY_NOTES_PLACEHOLDER)
     if note.my_notes.strip():
@@ -311,6 +318,8 @@ def write_note(note: FeedNote, config: ScrollVaultConfig) -> Path:
         note.collections = merge_unique(note.collections, existing.collections)
         if existing.assets and not note.assets:
             note.assets = existing.assets
+        if existing.related and not note.related:
+            note.related = existing.related
 
     target_path = config.items_dir / note_filename(note)
     markdown = render_note_markdown(note)

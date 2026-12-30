@@ -436,6 +436,69 @@ class SearchIndex:
 
         return [self._row_to_hit(row) for row in rows]
 
+    def find_related(
+        self,
+        item_id: str,
+        *,
+        limit: int = 3,
+        min_similarity: float = 0.60,
+        duplicate_threshold: float = 0.88,
+        embedding_model: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Find top-K semantically similar notes from item_embeddings (zero API calls)."""
+        if not self.db_path.is_file() or limit <= 0:
+            return []
+        with self._connect() as conn:
+            if embedding_model:
+                src = conn.execute(
+                    "SELECT model, dims, vector FROM item_embeddings WHERE id = ? AND model = ?",
+                    (item_id, embedding_model),
+                ).fetchone()
+            else:
+                src = conn.execute(
+                    "SELECT model, dims, vector FROM item_embeddings WHERE id = ?",
+                    (item_id,),
+                ).fetchone()
+            if src is None:
+                return []
+
+            src_vec = array("f")
+            src_vec.frombytes(src["vector"])
+            model = src["model"]
+            dims = int(src["dims"])
+
+            # ponytail: O(n) cosine scan per note — fast up to ~20k notes; upgrade to ANN if larger.
+            rows = conn.execute(
+                """
+                SELECT i.id, i.title, i.note_path, e.vector AS emb_vector
+                FROM item_embeddings e
+                JOIN items i ON i.id = e.id
+                WHERE e.id != ? AND e.model = ? AND e.dims = ?
+                """,
+                (item_id, model, dims),
+            ).fetchall()
+
+        scored: list[tuple[float, sqlite3.Row]] = []
+        for row in rows:
+            vec = array("f")
+            vec.frombytes(row["emb_vector"])
+            sim = float(math.fsum(a * b for a, b in zip(src_vec, vec)))
+            if sim >= min_similarity:
+                scored.append((sim, row))
+
+        scored.sort(key=lambda t: t[0], reverse=True)
+        return [
+            {
+                "id": row["id"],
+                "title": row["title"],
+                "note_path": row["note_path"],
+                "stem": Path(row["note_path"]).stem if row["note_path"] else row["id"],
+                "similarity": round(sim, 4),
+                "is_duplicate": sim >= duplicate_threshold,
+            }
+            for sim, row in scored[:limit]
+        ]
+
     def stats(self) -> dict[str, Any]:
         """Return summary counts by domain, media_type, and semantic embeddings."""
         if not self.db_path.is_file():

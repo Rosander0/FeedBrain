@@ -1,6 +1,6 @@
 # ScrollVault
 
-Turn your saved scroll—**Instagram Reels**, **photo posts & multi-slide carousels**, and **X / Twitter videos & image posts**—into an **Obsidian-native, searchable knowledge base** that both you and your AI agents can query and apply.
+Turn your saved scroll—**Instagram Reels**, **photo posts & multi-slide carousels**, **X / Twitter videos & self-threads**, **YouTube long-form videos (transcripts & chapters)**, **Reddit threads**, and **web articles**—into an **Obsidian-native, hybrid-searchable knowledge base** that both you and your AI agents can query and apply.
 
 ## Why ScrollVault? (vs. AI Web Search)
 
@@ -91,10 +91,10 @@ It pulls the exact CSS snippet, playbook steps, and your `## My Notes` preferenc
 
 ## Architecture ("One Core Engine, Multiple Thin Adapters")
 
-- **`src/scrollvault/core/`**: Interface-agnostic engine (`ingest`, `fetcher`, `analyzer`, `embeddings`, `vault`, `search`, `inbox`, `pipeline`).
-- **`src/scrollvault/interfaces/`**: Thin adapters — `cli.py` (lazy-imported for ~40–60ms offline search startup) and `telegram_bot.py` (private mobile capture bot).
+- **`src/scrollvault/core/`**: Interface-agnostic engine (`ingest`, `fetcher`, `analyzer`, `embeddings`, `distill`, `vault`, `search`, `inbox`, `pipeline`).
+- **`src/scrollvault/interfaces/`**: Thin adapters — `cli.py` (lazy-imported for ~40–60ms offline search startup), `mcp_server.py` (native MCP tools), and `telegram_bot.py` (private mobile capture bot).
 - **`skill/SKILL.md`**: Portable agent skill (works in Antigravity, Claude Code, Cursor, etc.).
-- **Obsidian Vault = Source of Truth**: Clean Markdown notes with 2-space YAML Properties, embedded thumbnails/slides, auto-updated Topic MOCs, and preserved `## My Notes` / custom tags on `--force` re-analysis. The SQLite FTS5 + vector index (`index.db`) is purely derived and rebuildable anytime via `scrollvault reindex --embed`.
+- **Obsidian Vault = Source of Truth**: Clean Markdown notes with 2-space YAML Properties, embedded thumbnails/slides, auto-updated Topic MOCs, auto-linked `## Related Saves` wikilinks + near-duplicate flags, and preserved `## My Notes` / custom tags on `--force` re-analysis. The SQLite FTS5 + vector index (`index.db`) is purely derived and rebuildable anytime via `scrollvault reindex --embed --link`.
 
 ## Quickstart
 
@@ -137,8 +137,11 @@ setx GEMINI_API_KEY "your-api-key"
 ### 4. Ingest & Search
 
 ```bash
-# Watch a single Instagram Reel, Carousel (/p/), X post, or local MP4/image folder
+# Watch a single Instagram Reel, Carousel (/p/), X post, YouTube video, Reddit thread, web article, or local file/folder
 scrollvault add "https://www.instagram.com/reel/EXAMPLE/" --tags frontend,css
+scrollvault add "https://www.youtube.com/watch?v=EXAMPLE"
+scrollvault add "https://www.reddit.com/r/webdev/comments/EXAMPLE/post/"
+scrollvault add "https://example.com/blog/great-article"
 
 # Pass browser cookies or a Netscape cookies.txt for login-gated Instagram /p/ posts
 scrollvault add "https://www.instagram.com/p/EXAMPLE/" --cookies firefox
@@ -155,11 +158,16 @@ scrollvault search "make my UI look less generic" --hybrid --json
 scrollvault show ig_EXAMPLE
 scrollvault status
 
-# Backfill/sync semantic embeddings for all existing notes (skips unchanged notes)
-scrollvault reindex --embed
+# Backfill semantic embeddings + auto-link ## Related Saves & detect near-duplicates
+scrollvault reindex --embed --link
+
+# Distill a domain or collection into a Master Playbook, portable SKILL.md, or project rules
+scrollvault distill --domain frontend --format playbook
+scrollvault distill --collection gym --format skill --output ./SKILL.md
+scrollvault distill --domain ai-agents --format rules --stdout
 
 # Zero-friction pull straight from Instagram Saved (or a specific Collection URL / X Bookmarks)
-# Stops automatically at posts already in your vault; uses your configured cookies_from_browser
+# Stops automatically at posts already in your vault; auto-tags Instagram collection names
 scrollvault pull --dry-run
 scrollvault pull --limit 5
 scrollvault pull "https://www.instagram.com/YOUR_USER/saved/scrollvault/COLLECTION_ID/" --limit 5
@@ -173,15 +181,36 @@ scrollvault inbox --watch --interval 15
 export TELEGRAM_BOT_TOKEN="your-botfather-token"
 export TELEGRAM_ALLOWED_USERS="123456789"
 scrollvault bot
+
+# Native MCP server (Claude Desktop, Cursor, Antigravity, Windsurf, etc.)
+uv sync --extra mcp
+scrollvault mcp
 ```
 
-### 5. Install the Agent Skill
+### 5. Connect to AI Agents (Skill or Native MCP Server)
 
-Copy `skill/SKILL.md` to your global skills folder (or any repo's `.agents/skills/`):
+**Option A — Portable Agent Skill** (zero extra deps, ~40–60ms CLI lookup):
 
 ```bash
 mkdir -p ~/.gemini/config/skills/scrollvault
 cp skill/SKILL.md ~/.gemini/config/skills/scrollvault/SKILL.md
+```
+
+**Option B — Native MCP Server** (exposes `search`, `show`, `add`, `pull`, `distill`, and `status`):
+
+```bash
+uv sync --extra mcp
+```
+
+```json
+{
+  "mcpServers": {
+    "scrollvault": {
+      "command": "scrollvault",
+      "args": ["mcp"]
+    }
+  }
+}
 ```
 
 ## FAQ & Practical Notes
@@ -203,8 +232,8 @@ cp skill/SKILL.md ~/.gemini/config/skills/scrollvault/SKILL.md
 - **Cloud-synced vaults (Google Drive / OneDrive / iCloud)**:
   - Set `local_state_dir = "auto"` in `.scrollvault/config.toml` (or `SCROLLVAULT_LOCAL_STATE_DIR=auto`) to keep `index.db` and transient `cache/` on local disk (`%LOCALAPPDATA%/scrollvault` or `~/.cache/scrollvault`) while your Markdown notes and `Assets/` stay in your cloud-synced Obsidian vault.
 
-## Upgrading Later (Zero Rewrite)
+## Extending & Publishing
 
-- **Add an MCP Server**: Install the optional extra (`uv sync --extra mcp`) and add a thin `src/scrollvault/interfaces/mcp_server.py` calling `scrollvault.core.search.SearchIndex` and `scrollvault.core.pipeline.add_and_process`.
+- **Build & Publish to PyPI**: Run `uv build` to generate sdist + wheel in `dist/`, then `uv publish` (or install globally via `uv tool install scrollvault` once published).
 - **Add Capture Channels**: Point an iOS Shortcut, browser extension, or webhook at `ScrollVault/inbox.txt`, `QueueStore.enqueue()`, or `scrollvault add --queue-only <url>`.
 - **Add Custom Analyzers**: Implement the `Analyzer` protocol in `src/scrollvault/core/analyzer.py` alongside the built-in `gemini`, `openai`, `ollama`, and `stub` backends.
