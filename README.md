@@ -209,19 +209,30 @@ uv sync --extra mcp
   "mcpServers": {
     "scrollvault": {
       "command": "scrollvault",
-      "args": ["mcp"]
+      "args": ["mcp"],
+      "env": {
+        "GEMINI_API_KEY": "your-api-key"
+      }
     }
   }
 }
 ```
 
+*(Offline FTS `search`, `show`, and `status` work with zero `env` keys; pass `GEMINI_API_KEY` inside `env` when your MCP client sanitizes child environment variables so `add`, `distill`, and `--hybrid` semantic search work seamlessly.)*
+
 ## FAQ & Practical Notes
 
-- **Instagram / X authentication & rate limits**:
-  - Public Instagram Reels and public X videos usually download via `yt-dlp` without cookies.
-  - Instagram `/p/` photo/carousel posts and login-gated posts require cookies (`gallery-dl` otherwise receives `401 Unauthorized`). You can pass `--cookies <browser>` (e.g. `--cookies firefox`), pass `--cookies /path/to/cookies.txt`, drop a gitignored `cookies.txt` into `.scrollvault/cookies.txt` (auto-detected), or persist `cookies_from_browser` in `.scrollvault/config.toml` (or `SCROLLVAULT_COOKIES_BROWSER`).
+- **Instagram, X, Reddit & YouTube authentication & rate limits**:
+  - Public Instagram Reels, public X videos, and public YouTube videos usually work via `yt-dlp` without cookies.
+  - Login-gated content—Instagram `/p/` carousels, `scrollvault pull` (Instagram Saved / Collections), X Bookmarks (`scrollvault pull x`), Reddit posts/videos (`v.redd.it`) & `scrollvault pull reddit`, and private YouTube playlists/Watch Later—uses browser cookies. Pass `--cookies <browser>` (e.g. `--cookies firefox`), `--cookies /path/to/cookies.txt`, drop a gitignored `cookies.txt` into `.scrollvault/cookies.txt` (auto-detected), or persist `cookies_from_browser` in `.scrollvault/config.toml` (or `SCROLLVAULT_COOKIES_BROWSER`).
   - *Windows note*: Chromium browsers (Chrome, Brave, Edge) lock their cookie database while running and use App-Bound Encryption on Windows—use **Firefox** (`--cookies firefox` or `firefox:<profile-dir>`) or export a Netscape `.scrollvault/cookies.txt` file instead.
   - For batch runs, `scrollvault sync` defaults to `--delay 2.0` seconds with random jitter (`+0–40%`), marks deleted/404 posts `unavailable`, and marks transient failures `failed` so you can resume cleanly with `scrollvault sync --retry-failed`.
+- **YouTube long-form, Reddit & web articles**:
+  - **YouTube**: Long-form videos extract metadata, chapters, thumbnail, and cleaned English VTT/SRT transcripts (`--skip-download`) in seconds without downloading huge MP4s; YouTube Shorts and short uncaptioned clips (`<= 3 min`) automatically fall back to full video analysis. `scrollvault pull "<playlist-url>"` syncs playlists and auto-tags the playlist title.
+  - **Reddit**: Fetches post title, body, top non-bot comments, outbound links, and preview image (and downloads + analyzes `v.redd.it` videos via `yt-dlp` when `is_video` is true) using your signed-in Firefox cookies when needed.
+  - **Web articles**: Stdlib `HTMLParser` strips navigation/scripts/footers, prefers `<article>`/`<main>`, preserves headings and `<pre>` code blocks, and reads raw `text/markdown` / `text/plain` directly with zero extra dependencies.
+- **Auto-linked Obsidian graph (`## Related Saves`) & duplicate detection**:
+  - `scrollvault reindex --link` (and automatic post-ingest linking) reuses your local `item_embeddings` with zero extra API calls to populate `## Related Saves` wikilinks. Defaults are empirically calibrated for `gemini-embedding-001` (`--min-similarity 0.82`, `--duplicate-threshold 0.93`) to eliminate cross-topic noise while catching true overlapping saves.
 - **Analyzers & embeddings**:
   - Defaults to **`gemini-3.5-flash-lite`** for multimodal analysis and **`gemini-embedding-001`** (`768` dims, stored as compact float32 BLOBs inside `index.db`) for hybrid BM25 + cosine RRF search. Configure via `SCROLLVAULT_GEMINI_MODEL`, `SCROLLVAULT_EMBEDDING_MODEL`, or `.scrollvault/config.toml` (also honors `GOOGLE_API_KEY`).
   - **Pluggable backends**: Also supports **OpenAI / OpenAI-compatible vision APIs** (`--analyzer openai`, `OPENAI_API_KEY`, `SCROLLVAULT_OPENAI_BASE_URL`, `SCROLLVAULT_OPENAI_MODEL`) and **local Ollama** (`--analyzer ollama`, `SCROLLVAULT_OLLAMA_BASE_URL`, `SCROLLVAULT_OLLAMA_MODEL`), using `ffmpeg` keyframe extraction for videos.
@@ -233,6 +244,11 @@ uv sync --extra mcp
   - **`ffmpeg`** (+ `ffprobe`) is strongly recommended: ScrollVault skips re-encoding MP4s already `<= 15 MB` and uses `ffmpeg` to downscale larger videos (`max_video_height = 720`), extract video thumbnails, and pull keyframe slides from fast-cut slideshow Reels. Temporary MP4s are deleted from `cache/` after each run.
 - **Cloud-synced vaults (Google Drive / OneDrive / iCloud)**:
   - Set `local_state_dir = "auto"` in `.scrollvault/config.toml` (or `SCROLLVAULT_LOCAL_STATE_DIR=auto`) to keep `index.db` and transient `cache/` on local disk (`%LOCALAPPDATA%/scrollvault` or `~/.cache/scrollvault`) while your Markdown notes and `Assets/` stay in your cloud-synced Obsidian vault.
+
+## Privacy & License
+
+- **Local-First & Zero Telemetry**: ScrollVault has no analytics, no tracking, and no developer servers. Browser cookies are read locally in memory only, API keys stay in environment variables, temporary videos are auto-deleted after analysis, and `--analyzer ollama` / `stub` run 100% offline. See [PRIVACY.md](PRIVACY.md) for the full data-handling breakdown.
+- **License**: [MIT](LICENSE)
 
 ## Extending & Publishing
 
