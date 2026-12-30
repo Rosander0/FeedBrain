@@ -88,6 +88,7 @@ class MediaBundle:
     collections: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
     user_note: str = ""
+    outbound_links: list[str] = field(default_factory=list)
     raw_metadata: dict[str, Any] = field(default_factory=dict)
 
 

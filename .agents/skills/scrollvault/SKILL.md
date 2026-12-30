@@ -17,11 +17,11 @@ Use `scrollvault` to retrieve actionable playbooks, UI patterns, prompts, code s
 
 Always search first and read only the most relevant 1–3 notes:
 
-1. **Search the index (fast, ~50ms, JSON output)**:
+1. **Search the index (fast offline FTS5 + automatic semantic fallback, JSON output)**:
    ```bash
    scrollvault search "<concise topic keywords>" --min-score 3 --limit 5 --json
    ```
-   Optional filters when helpful: `--domain <frontend|ai-agents|design|...>`, `--tag <tag>`, `--collection "<name>"`, `--media-type <reel|carousel|image|x_video|x_thread>`.
+   For conceptual/vibe queries without exact keyword matches, pass `--hybrid` (or `--semantic`). Optional filters: `--domain <frontend|ai-agents|design|...>`, `--tag <tag>`, `--collection "<name>"`, `--media-type <reel|carousel|image|x_video|x_thread>`.
 
 2. **Inspect only the top 1–3 relevant matches**:
    ```bash
@@ -53,9 +53,13 @@ Then read the newly created note with `scrollvault show <item_id>` and immediate
   scrollvault import "<path/to/saved_collections.json>" --collection "<Collection Name>"
   scrollvault sync --limit 10
   ```
-- Rebuild the local SQLite FTS5 index after manual edits in Obsidian:
+- Rebuild the local SQLite FTS5 + semantic vector index after manual edits in Obsidian:
   ```bash
-  scrollvault reindex
+  scrollvault reindex --embed
+  ```
+- Drain new URLs pasted into `ScrollVault/inbox.txt`:
+  ```bash
+  scrollvault inbox
   ```
 - Check vault & queue status:
   ```bash

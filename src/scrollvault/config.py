@@ -54,6 +54,13 @@ class ScrollVaultConfig:
     update_topic_mocs: bool = True
     cookies_from_browser: str = ""
     local_state_dir: str = ""
+    embedding_model: str = "gemini-embedding-001"
+    embedding_dims: int = 768
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_model: str = "gpt-4o-mini"
+    ollama_base_url: str = "http://localhost:11434/v1"
+    ollama_model: str = "gemma3"
+    telegram_allowed_users: str = ""
 
     @property
     def meta_dir(self) -> Path:
@@ -101,6 +108,10 @@ class ScrollVaultConfig:
     @property
     def topics_dir(self) -> Path:
         return self.kb_root / "Topics"
+
+    @property
+    def inbox_path(self) -> Path:
+        return self.kb_root / "inbox.txt"
 
     def ensure_dirs(self) -> None:
         for directory in (
@@ -167,6 +178,22 @@ def load_config(
         or str(merged.get("cookies_from_browser", "")),
         local_state_dir=os.environ.get("SCROLLVAULT_LOCAL_STATE_DIR")
         or str(merged.get("local_state_dir", "")),
+        embedding_model=os.environ.get("SCROLLVAULT_EMBEDDING_MODEL")
+        or str(merged.get("embedding_model", "gemini-embedding-001")),
+        embedding_dims=int(
+            os.environ.get("SCROLLVAULT_EMBEDDING_DIMS")
+            or merged.get("embedding_dims", 768)
+        ),
+        openai_base_url=os.environ.get("SCROLLVAULT_OPENAI_BASE_URL")
+        or str(merged.get("openai_base_url", "https://api.openai.com/v1")),
+        openai_model=os.environ.get("SCROLLVAULT_OPENAI_MODEL")
+        or str(merged.get("openai_model", "gpt-4o-mini")),
+        ollama_base_url=os.environ.get("SCROLLVAULT_OLLAMA_BASE_URL")
+        or str(merged.get("ollama_base_url", "http://localhost:11434/v1")),
+        ollama_model=os.environ.get("SCROLLVAULT_OLLAMA_MODEL")
+        or str(merged.get("ollama_model", "gemma3")),
+        telegram_allowed_users=os.environ.get("TELEGRAM_ALLOWED_USERS")
+        or str(merged.get("telegram_allowed_users", "")),
     )
 
 
@@ -212,6 +239,8 @@ def init_vault(
                     f"update_topic_mocs = {'true' if config.update_topic_mocs else 'false'}",
                     'cookies_from_browser = ""',
                     'local_state_dir = ""',
+                    f'embedding_model = "{_escape_toml_string(config.embedding_model)}"',
+                    f"embedding_dims = {config.embedding_dims}",
                     "",
                 ]
             ),

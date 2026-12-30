@@ -102,3 +102,71 @@ def test_local_state_dir_keeps_index_and_cache_outside_cloud_vault(tmp_path: Pat
 
     config.local_state_dir = "auto"
     assert vault.resolve() not in config.index_db_path.parents
+
+
+def test_hybrid_semantic_search_and_cached_reindex_embeddings(tmp_path: Path) -> None:
+    config = init_vault(tmp_path / "ObsidianVault", set_global_default=False)
+
+    ui_note = FeedNote(
+        id="ig_ui",
+        title="19 Curated GitHub Repos for Aesthetic Web Design",
+        source="https://www.instagram.com/reel/ui/",
+        platform="instagram",
+        media_type="reel",
+        domain="frontend",
+        signal_score=5,
+        tags=["scrollvault", "frontend", "design"],
+        tldr="Curated component libraries and shaders to prevent boilerplate interfaces.",
+    )
+    cook_note = FeedNote(
+        id="ig_cook",
+        title="Sourdough Fermentation Temperature Guide",
+        source="https://www.instagram.com/reel/cook/",
+        platform="instagram",
+        media_type="reel",
+        domain="cooking",
+        signal_score=4,
+        tags=["scrollvault", "cooking"],
+        tldr="Control bulk fermentation times by dough temperature.",
+    )
+    write_note(ui_note, config)
+    write_note(cook_note, config)
+
+    class FakeEmbedder:
+        model = "fake-embed-v1"
+        dims = 3
+        calls = 0
+
+        def embed_document(self, text: str) -> list[float]:
+            self.calls += 1
+            return [1.0, 0.0, 0.0] if "Web Design" in text else [0.0, 1.0, 0.0]
+
+        def embed_query(self, text: str) -> list[float]:
+            return [0.98, 0.05, 0.0]
+
+    embedder = FakeEmbedder()
+    r1 = reindex_vault(config, embed=True, embedder=embedder)
+    assert r1["indexed"] == 2
+    assert r1["embedded_new"] == 2
+    assert r1["embedded_skipped"] == 0
+    assert embedder.calls == 2
+
+    # Second reindex --embed must skip unchanged notes via text_hash cache
+    r2 = reindex_vault(config, embed=True, embedder=embedder)
+    assert r2["embedded_new"] == 0
+    assert r2["embedded_skipped"] == 2
+    assert embedder.calls == 2
+
+    index = SearchIndex(config.index_db_path)
+    assert index.stats()["embedded"] == 2
+
+    # Concept query with ZERO overlapping keywords finds ui_note via hybrid/semantic search
+    assert index.search("avoid generic AI slop") == []
+    hits = index.search(
+        "avoid generic AI slop",
+        query_vector=embedder.embed_query("avoid generic AI slop"),
+        mode="hybrid",
+        embedding_model=embedder.model,
+    )
+    assert len(hits) == 1
+    assert hits[0].id == "ig_ui"

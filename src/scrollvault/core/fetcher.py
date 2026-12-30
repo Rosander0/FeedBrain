@@ -9,12 +9,22 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from scrollvault.config import ScrollVaultConfig
 from scrollvault.models import MediaBundle, MediaType, QueueItem
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".m4v"}
+_URL_IN_TEXT_RE = re.compile(r"https?://[^\s<>\"'()\[\]{}]+", re.IGNORECASE)
+_INTERNAL_MEDIA_HOSTS = {
+    "t.co",
+    "pic.twitter.com",
+    "pbs.twimg.com",
+    "video.twimg.com",
+    "cdninstagram.com",
+    "fbcdn.net",
+}
 
 _UNAVAILABLE_PATTERNS = (
     "404",
@@ -262,6 +272,168 @@ def inspect_video_slides(
     return False, []
 
 
+def extract_video_keyframes(
+    video_path: Path,
+    out_dir: Path,
+    *,
+    max_frames: int = 8,
+    duration_seconds: float | None = None,
+) -> list[Path]:
+    """Sample evenly spaced JPEG keyframes from a video (used by vision-only LLM backends)."""
+    if not has_ffmpeg() or not video_path.is_file():
+        return []
+    out_dir.mkdir(parents=True, exist_ok=True)
+    duration = duration_seconds or get_video_duration(video_path) or 0.0
+    fps = max(0.1, max_frames / duration) if duration > 1.0 else 1.0
+    out_pattern = str(out_dir / "keyframe_%02d.jpg")
+    try:
+        proc = _run_cmd(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(video_path),
+                "-vf",
+                f"fps={fps:.4f},scale='min(1024,iw)':-2",
+                "-frames:v",
+                str(max_frames),
+                "-q:v",
+                "3",
+                out_pattern,
+            ],
+            timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        return []
+    if proc.returncode != 0:
+        return []
+    return sorted(out_dir.glob("keyframe_*.jpg"))
+
+
+def _is_outbound_url(url: str, *, source_url: str = "") -> bool:
+    cleaned = url.strip().rstrip(".,;:!?)]>")
+    if not cleaned.lower().startswith(("http://", "https://")):
+        return False
+    if source_url and cleaned.rstrip("/") == source_url.rstrip("/"):
+        return False
+    host = urlparse(cleaned).netloc.lower().removeprefix("www.")
+    if not host or any(host == bad or host.endswith(f".{bad}") for bad in _INTERNAL_MEDIA_HOSTS):
+        return False
+    # Ignore self-links pointing to Instagram/X media posts themselves
+    if host in {"instagram.com", "instagr.am"} and any(
+        seg in cleaned.lower() for seg in ("/reel/", "/reels/", "/p/", "/tv/")
+    ):
+        return False
+    if host in {"x.com", "twitter.com"} and "/status/" in cleaned.lower():
+        return False
+    return True
+
+
+def extract_outbound_links(
+    text: str,
+    metadata_list: list[dict[str, Any]] | None = None,
+    *,
+    source_url: str = "",
+) -> list[str]:
+    """Extract and deduplicate real outbound links from captions, threads, and tweet entities."""
+    candidates: list[str] = []
+    for meta in metadata_list or []:
+        if not isinstance(meta, dict):
+            continue
+        # Tweet entities.urls / gallery-dl urls list (already expanded from t.co)
+        entities = meta.get("entities")
+        if isinstance(entities, dict):
+            for u in entities.get("urls") or []:
+                if isinstance(u, dict) and u.get("expanded_url"):
+                    candidates.append(str(u["expanded_url"]))
+        for key in ("urls", "links"):
+            raw_urls = meta.get(key)
+            if isinstance(raw_urls, list):
+                for u in raw_urls:
+                    if isinstance(u, str):
+                        candidates.append(u)
+                    elif isinstance(u, dict):
+                        val = u.get("expanded_url") or u.get("url")
+                        if val:
+                            candidates.append(str(val))
+        for text_key in ("content", "full_text", "description", "caption"):
+            val = meta.get(text_key)
+            if isinstance(val, str):
+                candidates.extend(_URL_IN_TEXT_RE.findall(val))
+
+    if text:
+        candidates.extend(_URL_IN_TEXT_RE.findall(text))
+
+    seen: set[str] = set()
+    result: list[str] = []
+    for raw in candidates:
+        cleaned = raw.strip().rstrip(".,;:!?)]>")
+        if not _is_outbound_url(cleaned, source_url=source_url):
+            continue
+        key = cleaned.lower().rstrip("/")
+        if key not in seen:
+            seen.add(key)
+            result.append(cleaned)
+    return result
+
+
+def stitch_x_thread_metadata(
+    meta_records: list[dict[str, Any]],
+    *,
+    source_url: str = "",
+) -> tuple[str, str, list[str], int]:
+    """Stitch chronologically ordered author self-thread tweets from gallery-dl metadata.
+
+    Returns (stitched_text, creator, outbound_links, tweet_count).
+    """
+    if not meta_records:
+        return "", "", [], 0
+
+    # Deduplicate tweets by tweet_id (gallery-dl writes one JSON per image in a multi-image tweet)
+    by_tweet: dict[str, dict[str, Any]] = {}
+    for rec in meta_records:
+        if not isinstance(rec, dict):
+            continue
+        tid = str(rec.get("tweet_id") or rec.get("id_str") or rec.get("rest_id") or len(by_tweet))
+        if tid not in by_tweet:
+            by_tweet[tid] = rec
+
+    tweets = list(by_tweet.values())
+
+    def _sort_key(rec: dict[str, Any]) -> tuple[int, str]:
+        tid = str(rec.get("tweet_id") or rec.get("id_str") or rec.get("rest_id") or "0")
+        return (int(tid) if tid.isdigit() else 0, str(rec.get("date") or ""))
+
+    tweets.sort(key=_sort_key)
+
+    # Identify root tweet author (matching status ID in source_url if available, else earliest tweet)
+    root_tid_match = re.search(r"/status/(\d+)", source_url)
+    root_rec = next(
+        (r for r in tweets if root_tid_match and str(r.get("tweet_id") or r.get("id_str")) == root_tid_match.group(1)),
+        tweets[0],
+    )
+    root_creator = _extract_creator_from_meta(root_rec)
+
+    # Filter to author's own thread posts when creator is known
+    author_tweets = [
+        r for r in tweets if not root_creator or _extract_creator_from_meta(r).lower() == root_creator.lower()
+    ] or tweets
+
+    texts: list[str] = []
+    for rec in author_tweets:
+        body = _extract_caption_from_meta(rec)
+        if body and (not texts or body != texts[-1]):
+            texts.append(body)
+
+    if len(texts) > 1:
+        stitched = "\n\n".join(f"[{i}/{len(texts)}] {t}" for i, t in enumerate(texts, start=1))
+    else:
+        stitched = texts[0] if texts else ""
+
+    outbound = extract_outbound_links(stitched, author_tweets, source_url=source_url)
+    return stitched, root_creator, outbound, len(texts)
+
+
 def _extract_caption_from_meta(meta: dict[str, Any]) -> str:
     for key in ("description", "caption", "content", "full_text", "title"):
         val = meta.get(key)
@@ -395,6 +567,18 @@ def _fetch_with_gallery_dl(
         "--write-metadata",
         "--no-mtime",
     ]
+    if item.platform == "x":
+        # Expand author self-reply threads and capture text-only thread tweets
+        cmd.extend(
+            [
+                "-o",
+                "extractor.twitter.conversations=true",
+                "-o",
+                "extractor.twitter.replies=self",
+                "-o",
+                "extractor.twitter.text-tweets=true",
+            ]
+        )
     cmd.extend(_cookie_args(cookies_browser, config))
     cmd.append(item.source_url)
 
@@ -405,7 +589,8 @@ def _fetch_with_gallery_dl(
 
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout).strip()
-        if _is_unavailable_error(err):
+        # On X without cookies, gallery-dl prints 'Unavailable' on auth-gated endpoints even when yt-dlp works
+        if _is_unavailable_error(err) and not (item.platform == "x" and not _cookie_args(cookies_browser, config)):
             raise MediaUnavailableError(err or "Content unavailable")
         if _is_auth_error(err):
             hint = (
@@ -424,21 +609,34 @@ def _fetch_with_gallery_dl(
     images = [p for p in files if p.suffix.lower() in IMAGE_EXTENSIONS]
     videos = [p for p in files if p.suffix.lower() in VIDEO_EXTENSIONS]
 
-    if not images and not videos:
+    meta_records: list[dict[str, Any]] = []
+    merged_meta: dict[str, Any] = {}
+    for mf in meta_files:
+        try:
+            loaded = json.loads(mf.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                meta_records.append(loaded)
+                merged_meta.update(loaded)
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    tweet_count = 0
+    if item.platform == "x" and meta_records:
+        caption, creator, outbound_links, tweet_count = stitch_x_thread_metadata(
+            meta_records, source_url=item.source_url
+        )
+    else:
+        caption = _extract_caption_from_meta(merged_meta)
+        creator = _extract_creator_from_meta(merged_meta)
+        outbound_links = extract_outbound_links(caption, meta_records, source_url=item.source_url)
+
+    # Allow text-only X threads/posts when caption text was successfully extracted
+    if not images and not videos and not (item.platform == "x" and caption):
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout).strip()
             raise MediaFetchError(err or "gallery-dl failed to download media.")
         return None
 
-    merged_meta: dict[str, Any] = {}
-    for mf in meta_files:
-        try:
-            merged_meta.update(json.loads(mf.read_text(encoding="utf-8")))
-        except (OSError, json.JSONDecodeError):
-            pass
-
-    caption = _extract_caption_from_meta(merged_meta)
-    creator = _extract_creator_from_meta(merged_meta)
     title_hint = str(merged_meta.get("title") or caption[:80] or item.id).strip()
 
     # If gallery-dl fetched video(s)
@@ -453,7 +651,7 @@ def _fetch_with_gallery_dl(
             compressed, work_dir, duration_seconds=duration
         )
         if item.platform == "x":
-            mtype: MediaType = "x_video"
+            mtype: MediaType = "x_thread" if tweet_count > 1 else "x_video"
         elif is_slide:
             mtype = "slideshow_reel"
         else:
@@ -473,10 +671,11 @@ def _fetch_with_gallery_dl(
             collections=list(item.collections),
             tags=list(item.tags),
             user_note=item.user_note,
+            outbound_links=outbound_links,
             raw_metadata=merged_meta,
         )
 
-    # Photo post, carousel, or X image thread (possibly with embedded video too)
+    # Photo post, carousel, or X image/text thread (possibly with embedded video too)
     video_path: Path | None = None
     duration = None
     if videos:
@@ -486,7 +685,7 @@ def _fetch_with_gallery_dl(
         )
 
     if item.platform == "x":
-        mtype = "x_thread" if len(images) > 1 or len(caption) > 280 else "image"
+        mtype = "x_thread" if (tweet_count > 1 or len(images) > 1 or len(caption) > 280 or not images) else "image"
     else:
         mtype = "carousel" if len(images) > 1 else "image"
 
@@ -505,6 +704,7 @@ def _fetch_with_gallery_dl(
         collections=list(item.collections),
         tags=list(item.tags),
         user_note=item.user_note,
+        outbound_links=outbound_links,
         raw_metadata=merged_meta,
     )
 
@@ -583,13 +783,16 @@ def _fetch_with_yt_dlp(
     else:
         mtype = "video"
 
+    caption = _extract_caption_from_meta(meta)
+    outbound_links = extract_outbound_links(caption, [meta], source_url=item.source_url)
+
     return MediaBundle(
         item_id=item.id,
         source_url=item.source_url,
         platform=item.platform,
         media_type=mtype,
         creator=_extract_creator_from_meta(meta),
-        caption=_extract_caption_from_meta(meta),
+        caption=caption,
         title_hint=str(meta.get("title") or item.id).strip(),
         duration_seconds=float(duration) if duration else None,
         video_path=compressed,
@@ -598,6 +801,7 @@ def _fetch_with_yt_dlp(
         collections=list(item.collections),
         tags=list(item.tags),
         user_note=item.user_note,
+        outbound_links=outbound_links,
         raw_metadata=meta,
     )
 

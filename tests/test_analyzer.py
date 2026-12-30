@@ -2,13 +2,63 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
-from scrollvault.core.analyzer import GeminiAnalyzer, build_context_text, parse_analyzer_payload
+from scrollvault.config import init_vault
+from scrollvault.core.analyzer import (
+    GeminiAnalyzer,
+    OpenAICompatibleAnalyzer,
+    build_context_text,
+    get_analyzer,
+    parse_analyzer_payload,
+)
 from scrollvault.models import MediaBundle
+
+
+def test_openai_compatible_analyzer_and_outbound_link_merge(tmp_path: Path) -> None:
+    img = tmp_path / "slide.jpg"
+    img.write_bytes(b"\xff\xd8\xff\xe0fake-jpeg")
+    bundle = MediaBundle(
+        item_id="x_42",
+        source_url="https://x.com/dev/status/42",
+        platform="x",
+        media_type="x_thread",
+        creator="@dev",
+        caption="[1/2] Fast local LLM workflow",
+        image_paths=[img],
+        outbound_links=["https://github.com/example/local-agent"],
+    )
+    fake_resp = MagicMock()
+    fake_resp.json.return_value = {
+        "choices": [
+            {
+                "message": {
+                    "content": (
+                        '{"title":"Local Agent Workflow","domain":"ai-agents",'
+                        '"tags":["ollama"],"signal_score":4,"tldr":"Runs locally.",'
+                        '"when_to_use":["Offline dev"],"playbook":["Run ollama serve"],'
+                        '"code_snippets":[],"tools_and_links":["Ollama"],"visual_notes":[]}'
+                    )
+                }
+            }
+        ]
+    }
+    analyzer = OpenAICompatibleAnalyzer(
+        base_url="http://localhost:11434/v1", model="gemma3", name_prefix="ollama"
+    )
+    with patch("requests.post", return_value=fake_resp) as post_mock:
+        note = analyzer.analyze(bundle)
+    assert post_mock.called
+    assert note.analyzer == "ollama:gemma3"
+    assert note.domain == "ai-agents"
+    assert "https://github.com/example/local-agent" in note.tools_and_links
+
+    cfg = init_vault(tmp_path / "v", set_global_default=False)
+    assert isinstance(get_analyzer(cfg, override="ollama"), OpenAICompatibleAnalyzer)
 
 
 def test_gemini_analyzer_retries_on_503_and_fails_fast_on_400() -> None:

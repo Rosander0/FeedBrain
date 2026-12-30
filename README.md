@@ -91,10 +91,10 @@ It pulls the exact CSS snippet, playbook steps, and your `## My Notes` preferenc
 
 ## Architecture ("One Core Engine, Multiple Thin Adapters")
 
-- **`src/scrollvault/core/`**: Interface-agnostic engine (`ingest`, `fetcher`, `analyzer`, `vault`, `search`, `pipeline`).
-- **`src/scrollvault/interfaces/cli.py`**: Thin CLI with lazy imports (~40–60ms search startup; heavy deps are only imported on `add`/`sync`).
+- **`src/scrollvault/core/`**: Interface-agnostic engine (`ingest`, `fetcher`, `analyzer`, `embeddings`, `vault`, `search`, `inbox`, `pipeline`).
+- **`src/scrollvault/interfaces/`**: Thin adapters — `cli.py` (lazy-imported for ~40–60ms offline search startup) and `telegram_bot.py` (private mobile capture bot).
 - **`skill/SKILL.md`**: Portable agent skill (works in Antigravity, Claude Code, Cursor, etc.).
-- **Obsidian Vault = Source of Truth**: Clean Markdown notes with 2-space YAML Properties, embedded thumbnails/slides, auto-updated Topic MOCs, and preserved `## My Notes` / custom tags on `--force` re-analysis. The SQLite FTS5 index (`index.db`) is purely derived and rebuildable anytime via `scrollvault reindex`.
+- **Obsidian Vault = Source of Truth**: Clean Markdown notes with 2-space YAML Properties, embedded thumbnails/slides, auto-updated Topic MOCs, and preserved `## My Notes` / custom tags on `--force` re-analysis. The SQLite FTS5 + vector index (`index.db`) is purely derived and rebuildable anytime via `scrollvault reindex --embed`.
 
 ## Quickstart
 
@@ -148,11 +148,24 @@ scrollvault import ~/Downloads/saved_collections.json --collection "AI & Dev" --
 scrollvault import ~/Downloads/saved_collections.json --collection "AI & Dev"
 scrollvault sync --limit 10 --delay 3
 
-# Search (fast offline SQLite FTS5; supports uppercase OR)
+# Search (fast offline FTS5 by default + automatic semantic fallback; supports uppercase OR)
 scrollvault search "magnetic hover card" --min-score 3 --json
 scrollvault search "tailwind OR glassmorphism" --domain frontend --json
+scrollvault search "make my UI look less generic" --hybrid --json
 scrollvault show ig_EXAMPLE
 scrollvault status
+
+# Backfill/sync semantic embeddings for all existing notes (skips unchanged notes)
+scrollvault reindex --embed
+
+# Zero-friction capture inbox (paste links from phone into ScrollVault/inbox.txt)
+scrollvault inbox
+scrollvault inbox --watch --interval 15
+
+# Private Telegram bot for forwarding Reels/X links from mobile (strict user allowlist)
+export TELEGRAM_BOT_TOKEN="your-botfather-token"
+export TELEGRAM_ALLOWED_USERS="123456789"
+scrollvault bot
 ```
 
 ### 5. Install the Agent Skill
@@ -171,9 +184,12 @@ cp skill/SKILL.md ~/.gemini/config/skills/scrollvault/SKILL.md
   - Instagram `/p/` photo/carousel posts and login-gated posts require cookies (`gallery-dl` otherwise receives `401 Unauthorized`). You can pass `--cookies <browser>` (e.g. `--cookies firefox`), pass `--cookies /path/to/cookies.txt`, drop a gitignored `cookies.txt` into `.scrollvault/cookies.txt` (auto-detected), or persist `cookies_from_browser` in `.scrollvault/config.toml` (or `SCROLLVAULT_COOKIES_BROWSER`).
   - *Windows note*: Chromium browsers (Chrome, Brave, Edge) lock their cookie database while running and use App-Bound Encryption on Windows—use **Firefox** (`--cookies firefox` or `firefox:<profile-dir>`) or export a Netscape `.scrollvault/cookies.txt` file instead.
   - For batch runs, `scrollvault sync` defaults to `--delay 2.0` seconds with random jitter (`+0–40%`), marks deleted/404 posts `unavailable`, and marks transient failures `failed` so you can resume cleanly with `scrollvault sync --retry-failed`.
-- **Gemini model & cost**:
-  - Defaults to **`gemini-3.5-flash-lite`** (configurable via `SCROLLVAULT_GEMINI_MODEL`, `scrollvault init --gemini-model ...`, or `gemini_model` in `.scrollvault/config.toml`; also honors `GOOGLE_API_KEY`).
+- **Analyzers & embeddings**:
+  - Defaults to **`gemini-3.5-flash-lite`** for multimodal analysis and **`gemini-embedding-001`** (`768` dims, stored as compact float32 BLOBs inside `index.db`) for hybrid BM25 + cosine RRF search. Configure via `SCROLLVAULT_GEMINI_MODEL`, `SCROLLVAULT_EMBEDDING_MODEL`, or `.scrollvault/config.toml` (also honors `GOOGLE_API_KEY`).
+  - **Pluggable backends**: Also supports **OpenAI / OpenAI-compatible vision APIs** (`--analyzer openai`, `OPENAI_API_KEY`, `SCROLLVAULT_OPENAI_BASE_URL`, `SCROLLVAULT_OPENAI_MODEL`) and **local Ollama** (`--analyzer ollama`, `SCROLLVAULT_OLLAMA_BASE_URL`, `SCROLLVAULT_OLLAMA_MODEL`), using `ffmpeg` keyframe extraction for videos.
   - Works on the Gemini API free tier and is low-cost on paid tiers. Temporary `429`/`500`/`503`/`504` and socket-reset errors automatically retry with exponential backoff (`2s → 5s → 10s`), and uploaded remote video files are deleted right after analysis.
+- **X / Twitter threads & outbound links**:
+  - Multi-tweet author self-threads are stitched in chronological order (`[1/N] ...`) via `gallery-dl`, and shortened `t.co` / caption URLs are expanded into real outbound links merged into `## Tools, Libraries & Links Mentioned`.
 - **Prerequisites (`Python`, `uv`, `ffmpeg`)**:
   - **Python >= 3.12** and **`uv`** are required (`yt-dlp`, `gallery-dl`, `pyyaml`, and `google-genai` are installed automatically into the virtualenv).
   - **`ffmpeg`** (+ `ffprobe`) is strongly recommended: ScrollVault skips re-encoding MP4s already `<= 15 MB` and uses `ffmpeg` to downscale larger videos (`max_video_height = 720`), extract video thumbnails, and pull keyframe slides from fast-cut slideshow Reels. Temporary MP4s are deleted from `cache/` after each run.
@@ -183,5 +199,5 @@ cp skill/SKILL.md ~/.gemini/config/skills/scrollvault/SKILL.md
 ## Upgrading Later (Zero Rewrite)
 
 - **Add an MCP Server**: Install the optional extra (`uv sync --extra mcp`) and add a thin `src/scrollvault/interfaces/mcp_server.py` calling `scrollvault.core.search.SearchIndex` and `scrollvault.core.pipeline.add_and_process`.
-- **Add Capture Channels**: Point an iOS Shortcut, Telegram bot, or browser extension at `QueueStore.enqueue()` or `scrollvault add --queue-only <url>`.
-- **Add Local/Other Analyzers**: Implement the `Analyzer` protocol in `src/scrollvault/core/analyzer.py` and select it via `SCROLLVAULT_ANALYZER` or `.scrollvault/config.toml`.
+- **Add Capture Channels**: Point an iOS Shortcut, browser extension, or webhook at `ScrollVault/inbox.txt`, `QueueStore.enqueue()`, or `scrollvault add --queue-only <url>`.
+- **Add Custom Analyzers**: Implement the `Analyzer` protocol in `src/scrollvault/core/analyzer.py` alongside the built-in `gemini`, `openai`, `ollama`, and `stub` backends.

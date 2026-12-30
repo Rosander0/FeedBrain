@@ -26,15 +26,44 @@ from scrollvault.core.vault import (
 from scrollvault.models import FeedNote, QueueItem
 
 
+def _maybe_embed_note(
+    note: FeedNote,
+    index: SearchIndex,
+    config: ScrollVaultConfig,
+    *,
+    embedder: Any = None,
+) -> bool:
+    """Best-effort embedding update for a note; never fails ingestion when offline/unconfigured."""
+    if note.analyzer == "stub-offline" and embedder is None:
+        return False
+    try:
+        from scrollvault.core.embeddings import get_embedder, note_embedding_text, text_sha256
+
+        active = embedder or get_embedder(config, required=False)
+        if active is None:
+            return False
+        text = note_embedding_text(note)
+        digest = text_sha256(text)
+        existing = index.get_embedding_hashes(active.model)
+        if existing.get(note.id) == digest:
+            return False
+        vec = active.embed_document(text)
+        index.upsert_embedding(note.id, active.model, digest, vec)
+        return True
+    except Exception:
+        return False
+
+
 def process_queue_item(
     item: QueueItem,
     config: ScrollVaultConfig,
     *,
     analyzer: Analyzer | None = None,
+    embedder: Any = None,
     cookies_browser: str = "",
     keep_cache: bool = False,
 ) -> FeedNote:
-    """Run fetch -> analyze -> Obsidian vault write -> FTS5 index for one QueueItem."""
+    """Run fetch -> analyze -> Obsidian vault write -> FTS5 + vector index for one QueueItem."""
     queue = QueueStore(config.queue_path)
     index = SearchIndex(config.index_db_path)
     active_analyzer = analyzer or get_analyzer(config)
@@ -45,6 +74,7 @@ def process_queue_item(
         note.assets = copy_vault_assets(bundle, config)
         note_file = write_note(note, config)
         index.upsert_note(note)
+        _maybe_embed_note(note, index, config, embedder=embedder)
         rel_note = note_file.resolve().relative_to(config.vault_path.resolve()).as_posix()
         queue.update_status(
             item.id,
@@ -178,7 +208,12 @@ def sync_queue(
     }
 
 
-def reindex_vault(config: ScrollVaultConfig) -> dict[str, Any]:
+def reindex_vault(
+    config: ScrollVaultConfig,
+    *,
+    embed: bool = False,
+    embedder: Any = None,
+) -> dict[str, Any]:
     """Rebuild .scrollvault/index.db and Topic MOCs from canonical Obsidian Markdown files."""
     config.ensure_dirs()
     notes = iter_vault_notes(config)
@@ -190,4 +225,31 @@ def reindex_vault(config: ScrollVaultConfig) -> dict[str, Any]:
         for dom in domains:
             rebuild_topic_moc(dom, config, all_notes=notes)
 
-    return {"indexed": count, "domains": domains}
+    embedded_new = 0
+    embedded_skipped = 0
+    embedding_errors = 0
+    if embed:
+        from scrollvault.core.embeddings import get_embedder, note_embedding_text, text_sha256
+
+        active = embedder or get_embedder(config, required=True)
+        existing = index.get_embedding_hashes(active.model)
+        for note in notes:
+            text = note_embedding_text(note)
+            digest = text_sha256(text)
+            if existing.get(note.id) == digest:
+                embedded_skipped += 1
+                continue
+            try:
+                vec = active.embed_document(text)
+                index.upsert_embedding(note.id, active.model, digest, vec)
+                embedded_new += 1
+            except Exception:
+                embedding_errors += 1
+
+    return {
+        "indexed": count,
+        "domains": domains,
+        "embedded_new": embedded_new,
+        "embedded_skipped": embedded_skipped,
+        "embedding_errors": embedding_errors,
+    }

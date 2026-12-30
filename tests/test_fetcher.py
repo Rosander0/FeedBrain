@@ -17,9 +17,54 @@ from scrollvault.core.fetcher import (
     _resolve_tool,
     choose_fetch_strategy,
     compress_video,
+    extract_outbound_links,
     fetch_media,
+    stitch_x_thread_metadata,
 )
 from scrollvault.models import QueueItem
+
+
+def test_x_thread_stitching_and_outbound_link_extraction() -> None:
+    records = [
+        {
+            "tweet_id": 200,
+            "author": {"name": "devbuilder"},
+            "content": "2/ Check the repo here https://t.co/abc123",
+            "entities": {"urls": [{"expanded_url": "https://github.com/org/cool-ui"}]},
+        },
+        {
+            "tweet_id": 100,
+            "author": {"name": "devbuilder"},
+            "content": "1/ How we cut bundle size by 60% using https://vitejs.dev",
+        },
+        {
+            "tweet_id": 200,  # duplicate JSON from second image on same tweet
+            "author": {"name": "devbuilder"},
+            "content": "2/ Check the repo here https://t.co/abc123",
+        },
+        {
+            "tweet_id": 250,
+            "author": {"name": "random_reply_guy"},
+            "content": "Nice post! https://spam.example.com",
+        },
+    ]
+    stitched, creator, links, count = stitch_x_thread_metadata(
+        records, source_url="https://x.com/devbuilder/status/100"
+    )
+    assert creator == "@devbuilder"
+    assert count == 2
+    assert stitched.startswith("[1/2] 1/ How we cut bundle size")
+    assert "[2/2] 2/ Check the repo here" in stitched
+    assert "random_reply_guy" not in stitched
+    assert "https://vitejs.dev" in links
+    assert "https://github.com/org/cool-ui" in links
+    assert not any("t.co" in u or "spam.example.com" in u for u in links)
+
+    # Outbound extractor ignores self-platform post links
+    assert extract_outbound_links(
+        "Check https://www.instagram.com/reel/XYZ/ and https://docs.python.org/3/",
+        source_url="https://www.instagram.com/reel/XYZ/",
+    ) == ["https://docs.python.org/3/"]
 
 
 def test_compress_video_skips_small_mp4_and_falls_back_on_timeout(tmp_path: Path) -> None:

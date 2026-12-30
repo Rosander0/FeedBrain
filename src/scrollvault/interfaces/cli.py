@@ -177,21 +177,61 @@ def _cmd_sync(args: argparse.Namespace) -> int:
 
 
 def _cmd_search(args: argparse.Namespace) -> int:
-    # Fast path: only stdlib sqlite3 + json
+    # Fast path: only stdlib sqlite3 + json unless semantic/hybrid is explicitly requested or needed
     from scrollvault.core.search import SearchIndex
 
     config = load_config(explicit_vault=args.vault)
     index = SearchIndex(config.index_db_path)
-    hits = index.search(
-        args.query or "",
-        domain=args.domain,
-        tag=args.tag,
-        collection=args.collection,
-        media_type=args.media_type,
-        platform=args.platform,
-        min_score=args.min_score,
-        limit=args.limit,
-    )
+    query = args.query or ""
+    mode = "semantic" if args.semantic else ("hybrid" if args.hybrid else args.mode)
+
+    search_kwargs: dict[str, Any] = {
+        "domain": args.domain,
+        "tag": args.tag,
+        "collection": args.collection,
+        "media_type": args.media_type,
+        "platform": args.platform,
+        "min_score": args.min_score,
+        "limit": args.limit,
+    }
+
+    if mode in {"hybrid", "semantic"} and query.strip():
+        from scrollvault.core.embeddings import get_embedder
+
+        embedder = get_embedder(config, required=True)
+        qvec = embedder.embed_query(query)
+        hits = index.search(
+            query,
+            **search_kwargs,
+            query_vector=qvec,
+            mode=mode,
+            embedding_model=embedder.model,
+        )
+    else:
+        hits = index.search(query, **search_kwargs)
+        # In `auto` mode, only invoke semantic fallback when exact FTS5 found 0 hits and embeddings exist
+        if (
+            mode == "auto"
+            and not hits
+            and query.strip()
+            and index.has_embeddings(config.embedding_model)
+        ):
+            try:
+                from scrollvault.core.embeddings import get_embedder
+
+                embedder = get_embedder(config, required=False)
+                if embedder is not None:
+                    qvec = embedder.embed_query(query)
+                    hits = index.search(
+                        query,
+                        **search_kwargs,
+                        query_vector=qvec,
+                        mode="hybrid",
+                        embedding_model=embedder.model,
+                    )
+            except Exception:
+                pass
+
     if args.json:
         _emit_json([h.to_dict() for h in hits])
         return 0
@@ -289,13 +329,78 @@ def _cmd_reindex(args: argparse.Namespace) -> int:
     from scrollvault.core.pipeline import reindex_vault
 
     config = load_config(explicit_vault=args.vault)
-    result = reindex_vault(config)
+    result = reindex_vault(config, embed=args.embed)
     if args.json:
         _emit_json(result)
     else:
+        msg = f"Reindexed {result['indexed']} note(s) across {len(result['domains'])} domain(s)."
+        if args.embed:
+            msg += (
+                f" Embeddings: +{result['embedded_new']} new, "
+                f"{result['embedded_skipped']} cached, {result['embedding_errors']} failed."
+            )
+        print(msg)
+    return 0
+
+
+def _cmd_inbox(args: argparse.Namespace) -> int:
+    from scrollvault.core.analyzer import get_analyzer
+    from scrollvault.core.inbox import drain_inbox_file, watch_inbox
+
+    config = load_config(explicit_vault=args.vault)
+    inbox_path = Path(args.file).expanduser().resolve() if args.file else config.inbox_path
+    analyzer = get_analyzer(config, override=args.analyzer) if not args.queue_only else None
+
+    if args.watch:
+        print(f"Watching {inbox_path} every {args.interval:.0f}s (Ctrl+C to stop)...", flush=True)
+        try:
+            watch_inbox(
+                config,
+                inbox_path=inbox_path,
+                interval=args.interval,
+                process=not args.queue_only,
+                analyzer=analyzer,
+                cookies_browser=args.cookies or "",
+                on_batch=lambda s: print(
+                    f"Inbox batch: processed={s['processed']} queued={s['queued']} failed={s['failed']}",
+                    flush=True,
+                ),
+            )
+        except KeyboardInterrupt:
+            print("Stopped watching inbox.")
+        return 0
+
+    summary = drain_inbox_file(
+        config,
+        inbox_path=inbox_path,
+        process=not args.queue_only,
+        analyzer=analyzer,
+        cookies_browser=args.cookies or "",
+    )
+    if args.json:
+        _emit_json(summary)
+    else:
         print(
-            f"Reindexed {result['indexed']} note(s) across {len(result['domains'])} domain(s)."
+            f"Inbox ({summary['inbox_path']}): found={summary['found']} "
+            f"processed={summary['processed']} queued={summary['queued']} failed={summary['failed']}"
         )
+    return 0
+
+
+def _cmd_bot(args: argparse.Namespace) -> int:
+    from scrollvault.core.analyzer import get_analyzer
+    from scrollvault.interfaces.telegram_bot import run_telegram_bot
+
+    config = load_config(explicit_vault=args.vault)
+    analyzer = get_analyzer(config, override=args.analyzer) if not args.queue_only else None
+    run_telegram_bot(
+        config,
+        token=args.token,
+        allowed_users_raw=args.allowed_users,
+        analyzer=analyzer,
+        cookies_browser=args.cookies or "",
+        queue_only=args.queue_only,
+    )
     return 0
 
 
@@ -316,6 +421,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
         "kb_root": str(config.kb_root),
         "analyzer": config.analyzer,
         "gemini_model": config.gemini_model,
+        "embedding_model": config.embedding_model,
         "queue": q_counts,
         "index": index.stats(),
     }
@@ -323,15 +429,18 @@ def _cmd_status(args: argparse.Namespace) -> int:
         _emit_json(payload)
     else:
         print(f"ScrollVault Vault: {config.vault_path}")
-        print(f"Analyzer:        {config.analyzer} ({config.gemini_model})")
-        print(f"Indexed Notes:   {payload['index']['total']}")
+        print(f"Analyzer:          {config.analyzer} ({config.gemini_model})")
         print(
-            f"Queue:           pending={q_counts['pending']} done={q_counts['done']} "
+            f"Indexed Notes:     {payload['index']['total']} "
+            f"(embedded: {payload['index']['embedded']})"
+        )
+        print(
+            f"Queue:             pending={q_counts['pending']} done={q_counts['done']} "
             f"failed={q_counts['failed']} unavailable={q_counts['unavailable']}"
         )
         if payload["index"]["domains"]:
             dom_str = ", ".join(f"{k}:{v}" for k, v in payload["index"]["domains"].items())
-            print(f"Domains:         {dom_str}")
+            print(f"Domains:           {dom_str}")
     return 0
 
 
@@ -405,6 +514,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--platform", help="Filter by platform (instagram, x, local, etc.).")
     p_search.add_argument("--min-score", type=int, default=1, help="Minimum signal score 1-5 (default: 1).")
     p_search.add_argument("--limit", type=int, default=5, help="Maximum results to return (default: 5).")
+    p_search.add_argument(
+        "--mode",
+        choices=["auto", "fts", "hybrid", "semantic"],
+        default="auto",
+        help="Search mode: auto (fast FTS5 + semantic fallback), fts, hybrid (BM25+vector RRF), or semantic.",
+    )
+    p_search.add_argument("--hybrid", action="store_true", help="Shortcut for --mode hybrid.")
+    p_search.add_argument("--semantic", action="store_true", help="Shortcut for --mode semantic.")
     p_search.add_argument("--json", action="store_true", help="Output JSON for agent consumption.")
     p_search.set_defaults(func=_cmd_search)
 
@@ -430,8 +547,29 @@ def build_parser() -> argparse.ArgumentParser:
 
     # reindex
     p_reidx = sub.add_parser("reindex", help="Rebuild .scrollvault/index.db and Topic MOCs from Obsidian notes.")
+    p_reidx.add_argument("--embed", action="store_true", help="Compute/sync semantic embeddings for notes.")
     p_reidx.add_argument("--json", action="store_true", help="Output JSON.")
     p_reidx.set_defaults(func=_cmd_reindex)
+
+    # inbox
+    p_inbox = sub.add_parser("inbox", help="Drain or watch ScrollVault/inbox.txt for pasted URLs.")
+    p_inbox.add_argument("--file", help="Path to inbox file (default: <Vault>/ScrollVault/inbox.txt).")
+    p_inbox.add_argument("--watch", action="store_true", help="Continuously watch inbox.txt for new URLs.")
+    p_inbox.add_argument("--interval", type=float, default=15.0, help="Polling interval in seconds with --watch.")
+    p_inbox.add_argument("--queue-only", action="store_true", help="Only enqueue URLs without analyzing yet.")
+    p_inbox.add_argument("--cookies", help="Browser name or cookies.txt path for authenticated fetches.")
+    p_inbox.add_argument("--analyzer", help="Override analyzer backend (gemini, openai, ollama, stub).")
+    p_inbox.add_argument("--json", action="store_true", help="Output JSON.")
+    p_inbox.set_defaults(func=_cmd_inbox)
+
+    # bot
+    p_bot = sub.add_parser("bot", help="Run private Telegram long-polling bot for mobile link capture.")
+    p_bot.add_argument("--token", help="Telegram Bot API token (overrides TELEGRAM_BOT_TOKEN).")
+    p_bot.add_argument("--allowed-users", help="Comma-separated numeric Telegram user IDs (overrides TELEGRAM_ALLOWED_USERS).")
+    p_bot.add_argument("--cookies", help="Browser name or cookies.txt path for authenticated fetches.")
+    p_bot.add_argument("--analyzer", help="Override analyzer backend (gemini, openai, ollama, stub).")
+    p_bot.add_argument("--queue-only", action="store_true", help="Only enqueue forwarded URLs without analyzing yet.")
+    p_bot.set_defaults(func=_cmd_bot)
 
     # status
     p_stat = sub.add_parser("status", help="Show ScrollVault vault, queue, and index stats.")

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import mimetypes
 import os
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Protocol
@@ -93,6 +95,8 @@ def build_context_text(bundle: MediaBundle) -> str:
         lines.append(f"Duration: {bundle.duration_seconds:.1f}s")
     if bundle.caption:
         lines.append(f"Post Caption / Text:\n{bundle.caption}")
+    if bundle.outbound_links:
+        lines.append("Outbound Links Found:\n" + "\n".join(f"- {u}" for u in bundle.outbound_links))
     if bundle.user_note:
         lines.append(f"User Context Note:\n{bundle.user_note}")
     return "\n".join(lines)
@@ -148,6 +152,13 @@ def parse_analyzer_payload(
             return [raw.strip()] if raw.strip() else []
         return [str(x).strip() for x in raw if str(x).strip()]
 
+    tools_and_links = _str_list("tools_and_links")
+    if bundle.outbound_links:
+        existing_blob = " ".join(tools_and_links).lower()
+        for link in bundle.outbound_links:
+            if link.lower().rstrip("/") not in existing_blob:
+                tools_and_links.append(link)
+
     title = str(data.get("title") or bundle.title_hint or bundle.item_id).strip()
     return FeedNote(
         id=bundle.item_id,
@@ -166,7 +177,7 @@ def parse_analyzer_payload(
         when_to_use=_str_list("when_to_use"),
         playbook=_str_list("playbook"),
         code_snippets=snippets,
-        tools_and_links=_str_list("tools_and_links"),
+        tools_and_links=tools_and_links,
         visual_notes=_str_list("visual_notes"),
         my_notes=bundle.user_note,
     )
@@ -294,6 +305,90 @@ class GeminiAnalyzer:
                     pass
 
 
+class OpenAICompatibleAnalyzer:
+    """Pluggable vision/text analyzer for OpenAI, local Ollama, OpenRouter, or vLLM endpoints.
+
+    Uses `ffmpeg` keyframe extraction for videos so any OpenAI-compatible vision model
+    (e.g., `gpt-4o-mini`, `gemma3`, `qwen2.5vl`, `llama3.2-vision`) can analyze Reels & carousels.
+    """
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        model: str,
+        api_key: str = "",
+        name_prefix: str = "openai",
+        max_keyframes: int = 8,
+        timeout: int = 120,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.api_key = api_key
+        self.name = f"{name_prefix}:{model}"
+        self.max_keyframes = max_keyframes
+        self.timeout = timeout
+
+    def _encode_image(self, path: Path) -> dict[str, Any]:
+        mime, _ = mimetypes.guess_type(str(path))
+        mime = mime or "image/jpeg"
+        b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+        return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}
+
+    def analyze(self, bundle: MediaBundle) -> FeedNote:
+        import requests  # Lazy import
+        from scrollvault.core.fetcher import extract_video_keyframes
+
+        user_content: list[dict[str, Any]] = [
+            {"type": "text", "text": build_context_text(bundle)},
+        ]
+
+        frame_paths: list[Path] = [p for p in bundle.image_paths[:12] if p.is_file()]
+        tmp_dir: tempfile.TemporaryDirectory[str] | None = None
+        try:
+            if not frame_paths and bundle.video_path and bundle.video_path.is_file():
+                tmp_dir = tempfile.TemporaryDirectory(prefix="sv-frames-")
+                frame_paths = extract_video_keyframes(
+                    bundle.video_path,
+                    Path(tmp_dir.name),
+                    max_frames=self.max_keyframes,
+                    duration_seconds=bundle.duration_seconds,
+                )
+                if not frame_paths and bundle.thumbnail_path and bundle.thumbnail_path.is_file():
+                    frame_paths = [bundle.thumbnail_path]
+
+            for idx, img_path in enumerate(frame_paths[:12], start=1):
+                user_content.append({"type": "text", "text": f"Image / Frame {idx}:"})
+                user_content.append(self._encode_image(img_path))
+
+            headers = {"Content-Type": "application/json"}
+            if self.api_key:
+                headers["Authorization"] = f"Bearer {self.api_key}"
+
+            payload: dict[str, Any] = {
+                "model": self.model,
+                "temperature": 0.2,
+                "response_format": {"type": "json_object"},
+                "messages": [
+                    {"role": "system", "content": EXTRACTION_PROMPT},
+                    {"role": "user", "content": user_content},
+                ],
+            }
+            resp = requests.post(
+                f"{self.base_url}/chat/completions",
+                headers=headers,
+                json=payload,
+                timeout=self.timeout,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            raw_text = data["choices"][0]["message"]["content"]
+            return parse_analyzer_payload(raw_text, bundle, analyzer_name=self.name)
+        finally:
+            if tmp_dir is not None:
+                tmp_dir.cleanup()
+
+
 class StubAnalyzer:
     """Offline/dry-run analyzer that produces a structured placeholder note without API calls."""
 
@@ -336,8 +431,31 @@ def get_analyzer(config: ScrollVaultConfig, *, override: str | None = None) -> A
     backend = (override or config.analyzer).strip().lower()
     if backend in {"gemini", "gemini-flash"}:
         return GeminiAnalyzer(model=config.gemini_model)
+    if backend in {"openai", "openai-compatible"}:
+        api_key = (
+            os.environ.get("SCROLLVAULT_OPENAI_API_KEY")
+            or os.environ.get("OPENAI_API_KEY")
+            or ""
+        )
+        if not api_key and "openai.com" in config.openai_base_url:
+            raise RuntimeError(
+                "Missing OPENAI_API_KEY (or SCROLLVAULT_OPENAI_API_KEY) for OpenAI analyzer."
+            )
+        return OpenAICompatibleAnalyzer(
+            base_url=config.openai_base_url,
+            model=config.openai_model,
+            api_key=api_key,
+            name_prefix="openai",
+        )
+    if backend in {"ollama", "local"}:
+        return OpenAICompatibleAnalyzer(
+            base_url=config.ollama_base_url,
+            model=config.ollama_model,
+            api_key="",
+            name_prefix="ollama",
+        )
     if backend in {"stub", "offline"}:
         return StubAnalyzer()
     raise ValueError(
-        f"Unknown analyzer backend '{backend}'. Supported backends: gemini, stub."
+        f"Unknown analyzer backend '{backend}'. Supported backends: gemini, openai, ollama, stub."
     )
