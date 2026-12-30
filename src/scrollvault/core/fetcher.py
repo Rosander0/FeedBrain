@@ -890,6 +890,7 @@ def parse_gallery_dl_saved_json(data: list[Any]) -> list[dict[str, str]]:
                     "url": url,
                     "creator": _extract_creator_from_meta(meta),
                     "preview": _extract_caption_from_meta(meta)[:90].replace("\n", " "),
+                    "collection": str(meta.get("collection_name") or "").strip(),
                 }
             )
             continue

@@ -29,7 +29,7 @@ from scrollvault.models import QueueItem
 
 def test_pull_saved_parses_ig_and_x_and_stops_on_seen(tmp_path: Path) -> None:
     raw = [
-        [2, "u1", {"post_shortcode": "NEW1", "extension": "mp4", "username": "dev1", "description": "New reel"}],
+        [2, "u1", {"post_shortcode": "NEW1", "extension": "mp4", "username": "dev1", "description": "New reel", "collection_name": "gym"}],
         [2, "u2", {"post_shortcode": "NEW1", "extension": "jpg", "username": "dev1"}],  # dup slide
         [2, "u3", {"post_shortcode": "SEEN1", "extension": "jpg", "username": "dev2", "description": "Already saved"}],
         [2, "u4", {"post_shortcode": "OLDER1", "extension": "mp4", "username": "dev3", "description": "Older"}],
@@ -42,6 +42,7 @@ def test_pull_saved_parses_ig_and_x_and_stops_on_seen(tmp_path: Path) -> None:
         "https://www.instagram.com/reel/OLDER1/",
         "https://x.com/xdev/status/98765",
     ]
+    assert parsed[0]["collection"] == "gym"
 
     config = init_vault(tmp_path / "vault", set_global_default=False)
     QueueStore(config.queue_path).enqueue("https://www.instagram.com/p/SEEN1/")
@@ -56,6 +57,7 @@ def test_pull_saved_parses_ig_and_x_and_stops_on_seen(tmp_path: Path) -> None:
         queued = pull_saved(config, source="instagram", queue_only=True, stop_on_seen=False)
         assert queued["new_count"] == 3
         assert len(QueueStore(config.queue_path).load()) == 4
+        assert QueueStore(config.queue_path).get("ig_NEW1").collections == ["gym"]
 
 
 def test_x_thread_stitching_and_outbound_link_extraction() -> None:

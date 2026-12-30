@@ -253,9 +253,13 @@ def pull_saved(
     added_ids: list[str] = []
     if not dry_run:
         for entry in new_entries:
+            entry_collections = list(collections or [])
+            detected_col = entry.get("collection", "").strip()
+            if detected_col and detected_col not in entry_collections:
+                entry_collections.append(detected_col)
             item, is_new = queue.enqueue(
                 entry["url"],
-                collections=collections,
+                collections=entry_collections,
                 tags=tags,
             )
             if is_new:
