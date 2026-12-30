@@ -166,12 +166,14 @@ scrollvault distill --domain frontend --format playbook
 scrollvault distill --collection gym --format skill --output ./SKILL.md
 scrollvault distill --domain ai-agents --format rules --stdout
 
-# Zero-friction pull straight from Instagram Saved (or a specific Collection URL / X Bookmarks)
-# Stops automatically at posts already in your vault; auto-tags Instagram collection names
+# Zero-friction pull straight from Instagram Saved, X Bookmarks, Reddit Saved, or YouTube Playlists
+# Stops automatically at posts already in your vault; auto-tags collection/playlist names
 scrollvault pull --dry-run
 scrollvault pull --limit 5
 scrollvault pull "https://www.instagram.com/YOUR_USER/saved/scrollvault/COLLECTION_ID/" --limit 5
 scrollvault pull x --limit 5
+scrollvault pull reddit --limit 5
+scrollvault pull "https://www.youtube.com/playlist?list=PLAYLIST_ID" --limit 5
 
 # Zero-friction capture inbox (paste links from phone into ScrollVault/inbox.txt)
 scrollvault inbox

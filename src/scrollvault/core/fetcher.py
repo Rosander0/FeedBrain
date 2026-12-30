@@ -545,6 +545,27 @@ def _fetch_local(item: QueueItem, work_dir: Path, config: ScrollVaultConfig) -> 
     raise MediaUnavailableError(f"Unsupported local file format: {path.suffix}")
 
 
+def _load_cookie_jar(cookies_source: str, config: ScrollVaultConfig) -> Any:
+    """Load an HTTP CookieJar from cookies.txt or browser profile (via yt-dlp.cookies)."""
+    import http.cookiejar
+
+    spec = (cookies_source or config.cookies_from_browser).strip()
+    candidate = Path(spec).expanduser() if spec else (config.meta_dir / "cookies.txt")
+    if candidate.is_file():
+        jar = http.cookiejar.MozillaCookieJar(str(candidate.resolve()))
+        jar.load(ignore_discard=True, ignore_expires=True)
+        return jar
+    if not spec:
+        return None
+    browser, _, profile = spec.partition(":")
+    try:
+        from yt_dlp.cookies import extract_cookies_from_browser
+
+        return extract_cookies_from_browser(browser.strip().lower(), profile.strip() or None)
+    except Exception:
+        return None
+
+
 def _cookie_args(cookies_source: str, config: ScrollVaultConfig) -> list[str]:
     """Return yt-dlp/gallery-dl cookie CLI flags for a cookies.txt file or browser name."""
     spec = (cookies_source or config.cookies_from_browser).strip()
@@ -1052,29 +1073,42 @@ def parse_reddit_json(payload: Any, *, source_url: str = "") -> dict[str, Any]:
         "outbound_links": outbound,
         "image_url": image_url,
         "subreddit": subreddit,
+        "is_video": bool(post.get("is_video")),
     }
 
 
-def _fetch_reddit(item: QueueItem, work_dir: Path, config: ScrollVaultConfig) -> MediaBundle:
-    """Fetch a Reddit post + top comments via old.reddit.com's public JSON endpoint (stdlib-only)."""
+def _fetch_reddit(
+    item: QueueItem,
+    work_dir: Path,
+    config: ScrollVaultConfig,
+    *,
+    cookies_browser: str = "",
+) -> MediaBundle:
+    """Fetch a Reddit post/video + top comments using browser cookies when available (stdlib + yt-dlp)."""
     parsed_url = urlparse(item.source_url)
     path = parsed_url.path.rstrip("/")
-    json_url = f"https://old.reddit.com{path}.json?limit=15&sort=top&raw_json=1"
-    req = urllib.request.Request(
-        json_url,
-        headers={
-            "User-Agent": "python:scrollvault:0.2.0 (by /u/scrollvault_cli)",
-            "Accept": "application/json",
-        },
+    jar = _load_cookie_jar(cookies_browser, config)
+    host = "www.reddit.com" if jar is not None else "old.reddit.com"
+    json_url = f"https://{host}{path}.json?limit=15&sort=top&raw_json=1"
+    ua = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0"
+        if jar is not None
+        else "python:scrollvault:0.2.0 (by /u/scrollvault_cli)"
+    )
+    req = urllib.request.Request(json_url, headers={"User-Agent": ua, "Accept": "application/json"})
+    opener = (
+        urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+        if jar is not None
+        else urllib.request.build_opener()
     )
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with opener.open(req, timeout=20) as resp:
             ctype = (resp.headers.get("Content-Type") or "").lower()
             body = resp.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
             if "json" not in ctype and not body.lstrip().startswith(("[", "{")):
                 raise MediaFetchError(
                     "Reddit blocked automated JSON access from this network (returned an HTML gate). "
-                    "Reddit restricts unauthenticated fetches on many IPs."
+                    "Sign into Reddit in Firefox (or pass --cookies firefox) so ScrollVault can read Reddit cleanly."
                 )
             raw = json.loads(body)
     except urllib.error.HTTPError as exc:
@@ -1083,7 +1117,7 @@ def _fetch_reddit(item: QueueItem, work_dir: Path, config: ScrollVaultConfig) ->
         if exc.code in {403, 429}:
             raise MediaFetchError(
                 f"Reddit blocked automated access (HTTP {exc.code}). "
-                "Reddit restricts unauthenticated JSON fetches on many IPs."
+                "Sign into Reddit in Firefox (or pass --cookies firefox) to authenticate."
             ) from exc
         raise MediaFetchError(f"Reddit HTTP {exc.code} while fetching {json_url}") from exc
     except MediaFetchError:
@@ -1093,6 +1127,21 @@ def _fetch_reddit(item: QueueItem, work_dir: Path, config: ScrollVaultConfig) ->
 
     parsed = parse_reddit_json(raw, source_url=item.source_url)
     thumb = _download_image_best_effort(parsed["image_url"], work_dir / "thumb.jpg")
+    video_path: Path | None = None
+    duration: float | None = None
+    image_paths: list[Path] = [thumb] if thumb else []
+
+    if parsed.get("is_video"):
+        try:
+            vid_bundle = _fetch_with_yt_dlp(item, work_dir, config, cookies_browser=cookies_browser)
+            video_path = vid_bundle.video_path
+            duration = vid_bundle.duration_seconds
+            if vid_bundle.thumbnail_path and thumb is None:
+                thumb = vid_bundle.thumbnail_path
+            if vid_bundle.image_paths:
+                image_paths = vid_bundle.image_paths
+        except Exception:
+            pass
 
     return MediaBundle(
         item_id=item.id,
@@ -1102,13 +1151,15 @@ def _fetch_reddit(item: QueueItem, work_dir: Path, config: ScrollVaultConfig) ->
         creator=parsed["creator"],
         caption=parsed["caption"],
         title_hint=parsed["title"] or item.id,
-        image_paths=[thumb] if thumb else [],
+        duration_seconds=duration,
+        video_path=video_path,
+        image_paths=image_paths,
         thumbnail_path=thumb,
         collections=list(item.collections),
         tags=list(item.tags),
         user_note=item.user_note,
         outbound_links=parsed["outbound_links"],
-        raw_metadata={"subreddit": parsed["subreddit"]},
+        raw_metadata={"subreddit": parsed["subreddit"], "is_video": parsed.get("is_video", False)},
     )
 
 
@@ -1318,7 +1369,7 @@ def fetch_media(
         return _fetch_youtube(item, work_dir, config, cookies_browser=cookies_browser)
 
     if strategy == "reddit":
-        return _fetch_reddit(item, work_dir, config)
+        return _fetch_reddit(item, work_dir, config, cookies_browser=cookies_browser)
 
     if strategy == "article":
         bundle = _fetch_web_article(item, work_dir, config)
@@ -1368,7 +1419,109 @@ SAVED_SOURCE_PRESETS: dict[str, str] = {
     "ig": "https://www.instagram.com/me/saved/all-posts/",
     "x": "https://x.com/i/bookmarks",
     "twitter": "https://x.com/i/bookmarks",
+    "reddit": "reddit:saved",
 }
+
+
+def _fetch_reddit_saved_urls(
+    config: ScrollVaultConfig,
+    *,
+    limit: int = 10,
+    cookies_browser: str = "",
+) -> list[dict[str, str]]:
+    """Fetch newest saved Reddit posts for the signed-in browser session."""
+    jar = _load_cookie_jar(cookies_browser, config)
+    if jar is None:
+        raise MediaFetchError(
+            "Pulling Reddit Saved posts requires signed-in browser cookies. "
+            "Pass --cookies firefox or set cookies_from_browser in .scrollvault/config.toml."
+        )
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    opener.addheaders = [
+        ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0"),
+        ("Accept", "application/json"),
+    ]
+    try:
+        with opener.open("https://www.reddit.com/api/me.json", timeout=20) as resp:
+            me = json.loads(resp.read(1024 * 1024).decode("utf-8", errors="replace"))
+        username = str((me.get("data") or {}).get("name") or me.get("name") or "").strip()
+        if not username:
+            raise MediaFetchError("Not signed into Reddit in the configured browser profile.")
+        saved_url = f"https://www.reddit.com/user/{username}/saved.json?limit={max(limit * 2, 25)}&raw_json=1"
+        with opener.open(saved_url, timeout=20) as resp:
+            listing = json.loads(resp.read(4 * 1024 * 1024).decode("utf-8", errors="replace"))
+    except MediaFetchError:
+        raise
+    except Exception as exc:
+        raise MediaFetchError(f"Failed to read Reddit Saved posts: {exc}") from exc
+
+    posts: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for child in ((listing.get("data") or {}).get("children") or []):
+        if not isinstance(child, dict):
+            continue
+        d = child.get("data") or {}
+        permalink = str(d.get("permalink") or "").strip()
+        if not permalink:
+            continue
+        url = f"https://www.reddit.com{permalink}"
+        if url in seen:
+            continue
+        seen.add(url)
+        author = str(d.get("author") or "").strip()
+        sub = str(d.get("subreddit_name_prefixed") or "").strip()
+        title = html_lib.unescape(str(d.get("title") or d.get("link_title") or "").strip())
+        posts.append(
+            {
+                "url": url,
+                "creator": f"u/{author}" if author else sub,
+                "preview": title[:90].replace("\n", " "),
+                "collection": "reddit-saved",
+            }
+        )
+    return posts
+
+
+def _fetch_youtube_playlist_urls(
+    playlist_url: str,
+    config: ScrollVaultConfig,
+    *,
+    limit: int = 10,
+    cookies_browser: str = "",
+) -> list[dict[str, str]]:
+    """Fetch video URLs from a YouTube playlist (including Watch Later with cookies) via yt-dlp."""
+    cmd = [
+        _resolve_tool("yt-dlp"),
+        "--flat-playlist",
+        "--playlist-end",
+        str(max(limit * 2, 25)),
+        "-J",
+        *_cookie_args(cookies_browser, config),
+        playlist_url,
+    ]
+    try:
+        proc = _run_cmd(cmd, timeout=90)
+    except FileNotFoundError as exc:
+        raise MediaFetchError("`yt-dlp` is not installed or not on PATH.") from exc
+    if proc.returncode != 0 and not proc.stdout.strip():
+        raise MediaFetchError((proc.stderr or proc.stdout).strip() or "yt-dlp failed to list playlist.")
+    data = json.loads(proc.stdout)
+    col_name = str(data.get("title") or "").strip()
+    posts: list[dict[str, str]] = []
+    for ent in data.get("entries") or []:
+        if not isinstance(ent, dict) or not ent.get("id"):
+            continue
+        vid = str(ent["id"])
+        creator = str(ent.get("uploader") or ent.get("channel") or "").strip()
+        posts.append(
+            {
+                "url": f"https://www.youtube.com/watch?v={vid}",
+                "creator": f"@{creator}" if creator and not creator.startswith("@") else creator,
+                "preview": str(ent.get("title") or "")[:90].replace("\n", " "),
+                "collection": col_name,
+            }
+        )
+    return posts
 
 
 def parse_gallery_dl_saved_json(data: list[Any]) -> list[dict[str, str]]:
@@ -1423,8 +1576,17 @@ def fetch_saved_urls(
     limit: int = 10,
     cookies_browser: str = "",
 ) -> list[dict[str, str]]:
-    """Fetch recent saved/bookmarked post URLs via `gallery-dl -j` (metadata only, no media downloads)."""
+    """Fetch recent saved/bookmarked post URLs (Instagram, X, Reddit Saved, or YouTube playlists)."""
     target_url = SAVED_SOURCE_PRESETS.get(source.strip().lower(), source.strip())
+    if target_url == "reddit:saved" or ("reddit.com" in target_url.lower() and "/saved" in target_url.lower()):
+        return _fetch_reddit_saved_urls(config, limit=limit, cookies_browser=cookies_browser)
+    if ("youtube.com" in target_url.lower() or "youtu.be" in target_url.lower()) and (
+        "/playlist" in target_url.lower() or "list=" in target_url.lower()
+    ):
+        return _fetch_youtube_playlist_urls(
+            target_url, config, limit=limit, cookies_browser=cookies_browser
+        )
+
     cookie_flags = _cookie_args(cookies_browser, config)
     if not cookie_flags:
         raise MediaFetchError(

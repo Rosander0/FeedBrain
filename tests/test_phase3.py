@@ -280,7 +280,11 @@ def test_reddit_html_gate_raises_clean_error(tmp_path: Path) -> None:
         def __exit__(self, *args):
             return False
 
-    with patch("scrollvault.core.fetcher.urllib.request.urlopen", return_value=_FakeResp()):
+    class _FakeOpener:
+        def open(self, _req, timeout=20):
+            return _FakeResp()
+
+    with patch("scrollvault.core.fetcher.urllib.request.build_opener", return_value=_FakeOpener()):
         with pytest.raises(MediaFetchError, match="Reddit blocked automated JSON access"):
             _fetch_reddit(item, tmp_path / "work", config)
 

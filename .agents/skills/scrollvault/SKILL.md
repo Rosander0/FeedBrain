@@ -58,10 +58,12 @@ Then read the newly created note with `scrollvault show <item_id>` and immediate
   ```bash
   scrollvault reindex --embed --link
   ```
-- Pull newest saves directly from Instagram Saved / pinned Collection (or X Bookmarks), stopping automatically at already-seen items:
+- Pull newest saves directly from Instagram Saved / pinned Collection, X Bookmarks, Reddit Saved, or a YouTube Playlist (stopping automatically at already-seen items):
   ```bash
   scrollvault pull --dry-run
   scrollvault pull --limit 5
+  scrollvault pull reddit --limit 5
+  scrollvault pull "<youtube-playlist-url>" --limit 5
   ```
 - Run the native MCP server (`uv sync --extra mcp`):
   ```bash
