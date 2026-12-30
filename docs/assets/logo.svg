@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256" fill="none" role="img" aria-label="ScrollVault">
+  <rect x="0.5" y="0.5" width="63" height="63" rx="14" fill="#555C27" stroke="#454B1F" stroke-width="1"/>
+  <path d="M16 10H48L54 16V48L48 54H16L10 48V16L16 10Z" stroke="#C9C1AA" stroke-width="4" stroke-linejoin="miter"/>
+  <path d="M22 45V25C22 21.6863 24.6863 19 28 19H39C41.7614 19 44 21.2386 44 24C44 26.7614 41.7614 29 39 29H28" stroke="#F2EFE7" stroke-width="4" stroke-linecap="square"/>
+  <path d="M33 36H42L44 38V43L42 45H33V36Z" fill="#F2EFE7"/>
+</svg>
