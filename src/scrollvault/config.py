@@ -61,6 +61,7 @@ class ScrollVaultConfig:
     ollama_base_url: str = "http://localhost:11434/v1"
     ollama_model: str = "gemma3"
     telegram_allowed_users: str = ""
+    pull_url: str = ""
 
     @property
     def meta_dir(self) -> Path:
@@ -194,6 +195,8 @@ def load_config(
         or str(merged.get("ollama_model", "gemma3")),
         telegram_allowed_users=os.environ.get("TELEGRAM_ALLOWED_USERS")
         or str(merged.get("telegram_allowed_users", "")),
+        pull_url=os.environ.get("SCROLLVAULT_PULL_URL")
+        or str(merged.get("pull_url", "")),
     )
 
 

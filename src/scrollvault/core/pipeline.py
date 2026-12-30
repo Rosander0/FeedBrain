@@ -14,8 +14,9 @@ from scrollvault.core.fetcher import (
     MediaUnavailableError,
     cleanup_cache,
     fetch_media,
+    fetch_saved_urls,
 )
-from scrollvault.core.ingest import QueueStore
+from scrollvault.core.ingest import QueueStore, canonicalize_source
 from scrollvault.core.search import SearchIndex
 from scrollvault.core.vault import (
     copy_vault_assets,
@@ -206,6 +207,79 @@ def sync_queue(
             "failed": failed,
         },
     }
+
+
+def pull_saved(
+    config: ScrollVaultConfig,
+    *,
+    source: str = "instagram",
+    limit: int = 10,
+    delay_seconds: float = 3.0,
+    collections: list[str] | None = None,
+    tags: list[str] | None = None,
+    cookies_browser: str = "",
+    analyzer: Analyzer | None = None,
+    stop_on_seen: bool = True,
+    dry_run: bool = False,
+    queue_only: bool = False,
+) -> dict[str, Any]:
+    """Pull newest saved Instagram posts / X bookmarks, stopping at already-seen items."""
+    config.ensure_dirs()
+    effective_source = source.strip() or config.pull_url or "instagram"
+    discovered = fetch_saved_urls(
+        effective_source,
+        config,
+        limit=limit,
+        cookies_browser=cookies_browser,
+    )
+
+    queue = QueueStore(config.queue_path)
+    existing_ids = {item.id for item in queue.load()}
+
+    new_entries: list[dict[str, str]] = []
+    stopped_early = False
+    for entry in discovered:
+        item_id, canonical_url, _ = canonicalize_source(entry["url"])
+        if item_id in existing_ids:
+            if stop_on_seen:
+                stopped_early = True
+                break
+            continue
+        new_entries.append({**entry, "id": item_id, "url": canonical_url})
+        existing_ids.add(item_id)
+        if len(new_entries) >= limit:
+            break
+
+    added_ids: list[str] = []
+    if not dry_run:
+        for entry in new_entries:
+            item, is_new = queue.enqueue(
+                entry["url"],
+                collections=collections,
+                tags=tags,
+            )
+            if is_new:
+                added_ids.append(item.id)
+
+    summary: dict[str, Any] = {
+        "source": effective_source,
+        "discovered": len(discovered),
+        "new_count": len(new_entries),
+        "stopped_on_seen": stopped_early,
+        "dry_run": dry_run,
+        "new_items": new_entries,
+    }
+
+    if not dry_run and not queue_only and added_ids:
+        summary["sync"] = sync_queue(
+            config,
+            limit=len(added_ids),
+            delay_seconds=delay_seconds,
+            cookies_browser=cookies_browser,
+            analyzer=analyzer,
+        )
+
+    return summary
 
 
 def reindex_vault(

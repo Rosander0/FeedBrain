@@ -858,3 +858,107 @@ def cleanup_cache(item_id: str, config: ScrollVaultConfig) -> None:
     work_dir = config.cache_dir / item_id
     if work_dir.exists():
         shutil.rmtree(work_dir, ignore_errors=True)
+
+
+SAVED_SOURCE_PRESETS: dict[str, str] = {
+    "instagram": "https://www.instagram.com/me/saved/all-posts/",
+    "ig": "https://www.instagram.com/me/saved/all-posts/",
+    "x": "https://x.com/i/bookmarks",
+    "twitter": "https://x.com/i/bookmarks",
+}
+
+
+def parse_gallery_dl_saved_json(data: list[Any]) -> list[dict[str, str]]:
+    """Extract ordered unique post entries from `gallery-dl -j` saved/bookmarks JSON output."""
+    seen: set[str] = set()
+    posts: list[dict[str, str]] = []
+    for entry in data:
+        if not isinstance(entry, list) or len(entry) < 3 or not isinstance(entry[2], dict):
+            continue
+        meta = entry[2]
+        sc = meta.get("post_shortcode") or meta.get("shortcode")
+        if sc:
+            code = str(sc)
+            if code in seen:
+                continue
+            seen.add(code)
+            ext = str(meta.get("extension") or "").lower()
+            default_seg = "reel" if ext in {"mp4", "mov", "webm"} else "p"
+            url = str(meta.get("post_url") or f"https://www.instagram.com/{default_seg}/{code}/")
+            posts.append(
+                {
+                    "url": url,
+                    "creator": _extract_creator_from_meta(meta),
+                    "preview": _extract_caption_from_meta(meta)[:90].replace("\n", " "),
+                }
+            )
+            continue
+
+        tid = meta.get("tweet_id") or meta.get("id_str")
+        if tid:
+            tid_s = str(tid)
+            if tid_s in seen:
+                continue
+            seen.add(tid_s)
+            creator = _extract_creator_from_meta(meta).lstrip("@") or "i"
+            url = f"https://x.com/{creator}/status/{tid_s}"
+            posts.append(
+                {
+                    "url": url,
+                    "creator": f"@{creator}" if creator != "i" else "",
+                    "preview": _extract_caption_from_meta(meta)[:90].replace("\n", " "),
+                }
+            )
+    return posts
+
+
+def fetch_saved_urls(
+    source: str,
+    config: ScrollVaultConfig,
+    *,
+    limit: int = 10,
+    cookies_browser: str = "",
+) -> list[dict[str, str]]:
+    """Fetch recent saved/bookmarked post URLs via `gallery-dl -j` (metadata only, no media downloads)."""
+    target_url = SAVED_SOURCE_PRESETS.get(source.strip().lower(), source.strip())
+    cookie_flags = _cookie_args(cookies_browser, config)
+    if not cookie_flags:
+        raise MediaFetchError(
+            "Pulling saved posts/bookmarks requires authentication cookies. "
+            "Pass --cookies <browser|cookies.txt>, place .scrollvault/cookies.txt, "
+            "or set cookies_from_browser in .scrollvault/config.toml."
+        )
+
+    # Multi-slide carousels count as multiple items in gallery-dl --range; buffer cleanly.
+    range_cap = max(limit * 4, 25)
+    cmd = [
+        _resolve_tool("gallery-dl"),
+        *cookie_flags,
+        "-o",
+        "extractor.instagram.sleep-request=1.5",
+        "--range",
+        f"1-{range_cap}",
+        "-j",
+        target_url,
+    ]
+    try:
+        proc = _run_cmd(cmd, timeout=120)
+    except FileNotFoundError as exc:
+        raise MediaFetchError("`gallery-dl` is not installed or not on PATH.") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise MediaFetchError(f"Timed out fetching saved list from {target_url}") from exc
+
+    if proc.returncode != 0 and not proc.stdout.strip():
+        err = (proc.stderr or proc.stdout).strip()
+        raise MediaFetchError(err or f"gallery-dl failed to list saved items from {target_url}")
+
+    try:
+        raw_data = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise MediaFetchError(
+            f"Unexpected output from gallery-dl while reading {target_url}: {(proc.stderr or proc.stdout)[:200]}"
+        ) from exc
+
+    if not isinstance(raw_data, list):
+        return []
+    return parse_gallery_dl_saved_json(raw_data)

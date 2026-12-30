@@ -57,6 +57,11 @@ Then read the newly created note with `scrollvault show <item_id>` and immediate
   ```bash
   scrollvault reindex --embed
   ```
+- Pull newest saves directly from Instagram Saved (or X Bookmarks), stopping automatically at already-seen items:
+  ```bash
+  scrollvault pull --dry-run
+  scrollvault pull --limit 5
+  ```
 - Drain new URLs pasted into `ScrollVault/inbox.txt`:
   ```bash
   scrollvault inbox

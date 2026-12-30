@@ -158,6 +158,13 @@ scrollvault status
 # Backfill/sync semantic embeddings for all existing notes (skips unchanged notes)
 scrollvault reindex --embed
 
+# Zero-friction pull straight from Instagram Saved (or a specific Collection URL / X Bookmarks)
+# Stops automatically at posts already in your vault; uses your configured cookies_from_browser
+scrollvault pull --dry-run
+scrollvault pull --limit 5
+scrollvault pull "https://www.instagram.com/YOUR_USER/saved/scrollvault/COLLECTION_ID/" --limit 5
+scrollvault pull x --limit 5
+
 # Zero-friction capture inbox (paste links from phone into ScrollVault/inbox.txt)
 scrollvault inbox
 scrollvault inbox --watch --interval 15

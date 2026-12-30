@@ -387,6 +387,52 @@ def _cmd_inbox(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_pull(args: argparse.Namespace) -> int:
+    from scrollvault.core.analyzer import get_analyzer
+    from scrollvault.core.pipeline import pull_saved
+
+    config = load_config(explicit_vault=args.vault)
+    source = args.source or config.pull_url or "instagram"
+    analyzer = (
+        get_analyzer(config, override=args.analyzer)
+        if not args.dry_run and not args.queue_only
+        else None
+    )
+    summary = pull_saved(
+        config,
+        source=source,
+        limit=args.limit,
+        delay_seconds=args.delay,
+        collections=_split_csv_list(args.collection),
+        tags=_split_csv_list(args.tags),
+        cookies_browser=args.cookies or "",
+        analyzer=analyzer,
+        stop_on_seen=not args.no_stop_on_seen,
+        dry_run=args.dry_run,
+        queue_only=args.queue_only,
+    )
+    if args.json:
+        _emit_json(summary)
+        return 0
+
+    prefix = "[DRY RUN] " if args.dry_run else ""
+    stop_note = " (stopped at already-seen post)" if summary["stopped_on_seen"] else ""
+    print(
+        f"{prefix}Found {summary['new_count']} new item(s) from {summary['source']}{stop_note}."
+    )
+    for item in summary["new_items"]:
+        who = f" {item['creator']}" if item.get("creator") else ""
+        preview = f" — {item['preview']}" if item.get("preview") else ""
+        print(f"  + {item['id']}{who} ({item['url']}){preview}")
+    if "sync" in summary:
+        s = summary["sync"]
+        print(
+            f"Synced {s['attempted']}: {s['processed']} processed, "
+            f"{s['unavailable']} unavailable, {s['failed']} failed."
+        )
+    return 0
+
+
 def _cmd_bot(args: argparse.Namespace) -> int:
     from scrollvault.core.analyzer import get_analyzer
     from scrollvault.interfaces.telegram_bot import run_telegram_bot
@@ -561,6 +607,29 @@ def build_parser() -> argparse.ArgumentParser:
     p_inbox.add_argument("--analyzer", help="Override analyzer backend (gemini, openai, ollama, stub).")
     p_inbox.add_argument("--json", action="store_true", help="Output JSON.")
     p_inbox.set_defaults(func=_cmd_inbox)
+
+    # pull
+    p_pull = sub.add_parser(
+        "pull",
+        help="Pull newest saved Instagram posts / Collection or X bookmarks using browser cookies.",
+    )
+    p_pull.add_argument(
+        "source",
+        nargs="?",
+        default="",
+        help="Preset ('instagram', 'x') or explicit Instagram Saved Collection URL (default: config pull_url or instagram).",
+    )
+    p_pull.add_argument("--limit", type=int, default=10, help="Max new items to pull (default: 10).")
+    p_pull.add_argument("--delay", type=float, default=3.0, help="Polite base delay (seconds) between downloads.")
+    p_pull.add_argument("--collection", action="append", help="Collection label(s) to attach.")
+    p_pull.add_argument("--tags", action="append", help="Extra comma-separated tags to attach.")
+    p_pull.add_argument("--cookies", help="Browser name or cookies.txt path (defaults to config cookies_from_browser).")
+    p_pull.add_argument("--analyzer", help="Override analyzer backend (gemini, openai, ollama, stub).")
+    p_pull.add_argument("--no-stop-on-seen", action="store_true", help="Keep scanning past already-seen posts.")
+    p_pull.add_argument("--dry-run", action="store_true", help="Preview new saved posts without queueing or downloading.")
+    p_pull.add_argument("--queue-only", action="store_true", help="Enqueue new posts without analyzing yet.")
+    p_pull.add_argument("--json", action="store_true", help="Output JSON.")
+    p_pull.set_defaults(func=_cmd_pull)
 
     # bot
     p_bot = sub.add_parser("bot", help="Run private Telegram long-polling bot for mobile link capture.")

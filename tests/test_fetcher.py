@@ -19,9 +19,43 @@ from scrollvault.core.fetcher import (
     compress_video,
     extract_outbound_links,
     fetch_media,
+    parse_gallery_dl_saved_json,
     stitch_x_thread_metadata,
 )
+from scrollvault.core.ingest import QueueStore
+from scrollvault.core.pipeline import pull_saved
 from scrollvault.models import QueueItem
+
+
+def test_pull_saved_parses_ig_and_x_and_stops_on_seen(tmp_path: Path) -> None:
+    raw = [
+        [2, "u1", {"post_shortcode": "NEW1", "extension": "mp4", "username": "dev1", "description": "New reel"}],
+        [2, "u2", {"post_shortcode": "NEW1", "extension": "jpg", "username": "dev1"}],  # dup slide
+        [2, "u3", {"post_shortcode": "SEEN1", "extension": "jpg", "username": "dev2", "description": "Already saved"}],
+        [2, "u4", {"post_shortcode": "OLDER1", "extension": "mp4", "username": "dev3", "description": "Older"}],
+        [2, "u5", {"tweet_id": "98765", "author": {"name": "xdev"}, "content": "Bookmarked X thread"}],
+    ]
+    parsed = parse_gallery_dl_saved_json(raw)
+    assert [p["url"] for p in parsed] == [
+        "https://www.instagram.com/reel/NEW1/",
+        "https://www.instagram.com/p/SEEN1/",
+        "https://www.instagram.com/reel/OLDER1/",
+        "https://x.com/xdev/status/98765",
+    ]
+
+    config = init_vault(tmp_path / "vault", set_global_default=False)
+    QueueStore(config.queue_path).enqueue("https://www.instagram.com/p/SEEN1/")
+
+    with patch("scrollvault.core.pipeline.fetch_saved_urls", return_value=parsed):
+        dry = pull_saved(config, source="instagram", dry_run=True, stop_on_seen=True)
+        assert dry["new_count"] == 1
+        assert dry["stopped_on_seen"] is True
+        assert dry["new_items"][0]["id"] == "ig_NEW1"
+        assert len(QueueStore(config.queue_path).load()) == 1  # dry-run didn't mutate queue
+
+        queued = pull_saved(config, source="instagram", queue_only=True, stop_on_seen=False)
+        assert queued["new_count"] == 3
+        assert len(QueueStore(config.queue_path).load()) == 4
 
 
 def test_x_thread_stitching_and_outbound_link_extraction() -> None:
